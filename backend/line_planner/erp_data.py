@@ -60,13 +60,25 @@ ORDER BY obm.id DESC
 """
 
 
+def _unit_cond(column: str) -> str:
+    """Unit-wise separation: ``<column> = <active unit>`` (or ``1=1`` when no
+    unit is active). The unit id is an integer, so it is inlined."""
+    from core.units import current_unit_id
+
+    unit = current_unit_id()
+    return "1=1" if unit is None else f"{column} = {int(unit)}"
+
+
 def list_styles() -> list[dict]:
-    """Every OB master (one per style+line) the planner can pick from."""
-    return _rows(_STYLE_SQL.format(where=""))
+    """Every OB master (one per style+line) of the active unit."""
+    return _rows(_STYLE_SQL.format(where=f"WHERE {_unit_cond('obm.hr_unit_id')}"))
 
 
 def get_style(obm_id: int) -> dict | None:
-    rows = _rows(_STYLE_SQL.format(where="WHERE obm.id = %s"), [obm_id])
+    rows = _rows(
+        _STYLE_SQL.format(where=f"WHERE obm.id = %s AND {_unit_cond('obm.hr_unit_id')}"),
+        [obm_id],
+    )
     return rows[0] if rows else None
 
 
@@ -128,6 +140,7 @@ def ob_operations(obm_id: int) -> list[dict]:
 # ---------------------------------------------------------------- machines
 
 def _machine_rows(where="", params=None) -> list[dict]:
+    where = (where + " AND " if where else "WHERE ") + _unit_cond("unit_id")
     sql = (
         "SELECT id, machin_no, machin_name, floor, line_no, unit_id "
         "FROM line_layout " + where + " ORDER BY line_no, machin_no"
@@ -163,6 +176,7 @@ def all_machines() -> list[dict]:
 def available_lines() -> list[dict]:
     rows = _rows(
         "SELECT line_no, floor, COUNT(*) AS machines FROM line_layout "
+        f"WHERE {_unit_cond('unit_id')} "
         "GROUP BY line_no, floor ORDER BY line_no"
     )
     return rows

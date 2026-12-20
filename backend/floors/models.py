@@ -13,6 +13,34 @@ _OPERATION_TYPE_DB_COLUMN = "operation_type" if _USE_SQLITE else "operation_type
 _MACHINE_TYPE_DB_COLUMN = "machine_type" if _USE_SQLITE else "machine_type_id"
 
 
+class UnitLineScopedManager(models.Manager):
+    """Rows whose ``line`` column is an ERP line of the request's active unit
+    (unit-wise separation — see ``core.units``). Unfiltered when no unit is
+    active (admin, commands, device endpoints)."""
+
+    def get_queryset(self):
+        from core.units import scoped_line_ids
+
+        qs = super().get_queryset()
+        ids = scoped_line_ids()
+        if ids is None:
+            return qs
+        return qs.filter(line__in=ids)
+
+
+class UnitColumnScopedManager(models.Manager):
+    """Rows whose integer ``unit`` column is the request's active unit."""
+
+    def get_queryset(self):
+        from core.units import current_unit_id
+
+        qs = super().get_queryset()
+        unit = current_unit_id()
+        if unit is None:
+            return qs
+        return qs.filter(unit=unit)
+
+
 class Floor(models.Model):
     name = models.CharField(max_length=100)
     total_lines = models.IntegerField(default=8)
@@ -372,6 +400,10 @@ class MachinLibrary(models.Model):
     is_active = models.PositiveSmallIntegerField(default=STATUS_ACTIVE)
     created_at = models.DateTimeField(auto_now_add=True)
 
+    # ``objects`` only sees the active unit's machines; ``all_units`` sees all.
+    objects = UnitColumnScopedManager()
+    all_units = models.Manager()
+
     class Meta:
         db_table = "machin_library"
         ordering = ["machin_no"]
@@ -387,7 +419,12 @@ class MachinLibrary(models.Model):
 
     @property
     def unit_label(self) -> str:
-        return self.UNIT_LABELS.get(self.unit, "Unassigned")
+        if self.unit in self.UNIT_LABELS:
+            return self.UNIT_LABELS[self.unit]
+        from core.units import unit_info
+
+        info = unit_info(self.unit) if self.unit else None
+        return info["short_name"] if info else "Unassigned"
 
     @property
     def status_label(self) -> str:
@@ -515,6 +552,10 @@ class DailyNptStatus(models.Model):
     stop_log_id = models.BigIntegerField(default=0)
     remarks = models.TextField(blank=True, default="")
     created_at = models.DateTimeField(auto_now_add=True)
+
+    # ``objects`` only sees NPT rows of the active unit's lines.
+    objects = UnitLineScopedManager()
+    all_units = models.Manager()
 
     class Meta:
         db_table = "daily_npt_status"

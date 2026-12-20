@@ -18,8 +18,27 @@ class FabricDefect(models.Model):
         db_table = "fabricdifact"
 
 
+class UnitScopedLineLayoutManager(models.Manager):
+    """Only the machines of the request's active unit (``line_layout.unit_id``
+    — see ``core.units``). With no active unit (device ingestion, websockets,
+    commands, admin) nothing is filtered.
+    """
+
+    def get_queryset(self):
+        from core.units import current_unit_id
+
+        qs = super().get_queryset()
+        unit = current_unit_id()
+        if unit is None:
+            return qs
+        return qs.filter(unit_id=unit)
+
+
 class LineLayout(models.Model):
-    """Unmanaged mirror of `mbm_automation.line_layout` (GSD / line balancing)."""
+    """Unmanaged mirror of `mbm_automation.line_layout` (GSD / line balancing).
+
+    ``objects`` is unit-scoped; ``all_units`` always sees every row.
+    """
 
     id = models.AutoField(primary_key=True)
     line_type = models.IntegerField()
@@ -27,6 +46,11 @@ class LineLayout(models.Model):
     floor = models.IntegerField()
     machin_no = models.IntegerField()
     machin_name = models.CharField(max_length=100)
+    # ERP hr_unit_id of the unit this station belongs to
+    unit_id = models.IntegerField(blank=True, null=True)
+
+    objects = UnitScopedLineLayoutManager()
+    all_units = models.Manager()
 
     class Meta:
         managed = False

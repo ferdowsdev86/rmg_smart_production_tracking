@@ -18,6 +18,11 @@ api.interceptors.request.use((config) => {
   if (token) {
     config.headers.Authorization = `Bearer ${token}`;
   }
+  // unit-wise separation: every request works inside the active unit
+  const unitId = useAuthStore.getState().unitId;
+  if (unitId) {
+    config.headers["X-Unit-Id"] = String(unitId);
+  }
   return config;
 });
 

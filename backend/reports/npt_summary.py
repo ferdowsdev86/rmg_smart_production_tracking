@@ -19,6 +19,7 @@ from collections import defaultdict
 from django.db import connections
 from django.utils import timezone
 
+from core.units import line_in_sql
 from floors.models import DailyNptStatus, NptLibrary
 from mbm_automation.npt_status import floor_line_labels
 from mbm_automation.models import SewingLog
@@ -60,6 +61,7 @@ def _buyer_style_map(start_date, end_date) -> dict[tuple[str, int], tuple[str, s
                 "SELECT date, COALESCE(line,0), COALESCE(buyer,''), COALESCE(style,''), "
                 "COUNT(*) FROM day_qc_diffect "
                 "WHERE date BETWEEN %s AND %s AND COALESCE(style,'') <> '' "
+                + line_in_sql("line") + " "
                 "GROUP BY date, line, buyer, style",
                 [start_date, end_date],
             )

@@ -44,6 +44,17 @@ class SewingLogViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, viewset
     queryset = SewingLog.objects.all().order_by("-logged_at", "-id")
     serializer_class = SewingLogSerializer
 
+    def get_queryset(self):
+        # unit-wise separation: only logs of the active unit's machines
+        from core.units import current_unit_id
+
+        qs = super().get_queryset()
+        if current_unit_id() is not None:
+            qs = qs.filter(
+                machin_id__in=list(LineLayout.objects.values_list("machin_no", flat=True))
+            )
+        return qs
+
 
 class SewingLineListView(APIView):
     """GET /api/automation/sewing-lines/ — lines from `line_layout`."""

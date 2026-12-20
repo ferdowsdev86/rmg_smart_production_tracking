@@ -189,6 +189,15 @@ def erp_operators_view(request):
             return Response({"detail": "machine_nos[] or machines[] is required."}, status=400)
         entries = [{"no": n, "machine_type": None, "operations": []} for n in machine_nos]
 
+    # unit-wise separation: only machines of the active unit are looked up
+    from core.units import current_unit_id
+
+    if current_unit_id() is not None:
+        from mbm_automation.models import LineLayout
+
+        own = {str(m) for m in LineLayout.objects.values_list("machin_no", flat=True)}
+        entries = [e for e in entries if str(e.get("no")) in own]
+
     date_str = (d.get("date") or "").strip()
     try:
         on_date = (
@@ -262,6 +271,10 @@ def erp_save_layout_view(request):
     result = d.get("result")
     if not isinstance(result, dict) or not result.get("operators"):
         return Response({"detail": "result with operators[] is required."}, status=400)
+    # unit-wise separation: the style (OB master) must belong to the active unit
+    obm_id = layout_store._summary_cols(result).get("obm_id")
+    if obm_id and not erp_data.get_style(obm_id):
+        return Response({"detail": "OB master not found."}, status=404)
     date_str = (d.get("date") or "").strip()
     try:
         layout_date = (
@@ -292,6 +305,9 @@ def erp_load_layout_view(request):
     line_no = _i(p.get("line_no"), 0)
     floor = _i(p.get("floor"), 0)
     date_str = (p.get("date") or "").strip() or None
+    # unit-wise separation: only layouts of the active unit's styles
+    if not erp_data.get_style(obm_id):
+        return Response({"saved": False})
     found = layout_store.get_layout(obm_id, line_no, floor, date_str)
     if not found:
         return Response({"saved": False})
