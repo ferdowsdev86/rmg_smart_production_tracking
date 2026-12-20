@@ -209,15 +209,25 @@ def user_unit_ids(user) -> tuple[int, ...]:
     hit = _grant_cache.get(user.id)
     if hit and (time.time() - hit[0]) < _GRANT_TTL:
         return hit[1]
-    try:
+    def _read() -> tuple[int, ...]:
         with connections[_CONN].cursor() as cur:
             cur.execute(
                 f"SELECT hr_unit_id FROM {TABLE} WHERE user_id = %s ORDER BY hr_unit_id",
                 [user.id],
             )
-            ids = tuple(int(r[0]) for r in cur.fetchall())
+            return tuple(int(r[0]) for r in cur.fetchall())
+
+    try:
+        ids = _read()
     except Exception:
-        ids = ()
+        # A database hiccup must never look like "this user has no units":
+        # keep the last known grants; otherwise make sure the table exists
+        # (fresh environment) and read again — a real outage then surfaces
+        # as an error instead of silently locking the user out.
+        if hit:
+            return hit[1]
+        ensure_table()
+        ids = _read()
     _grant_cache[user.id] = (time.time(), ids)
     return ids
 
