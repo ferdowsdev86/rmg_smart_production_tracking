@@ -605,11 +605,9 @@ def _save_day_qc_diffect(
             # layout's line when the factory runs a single line, so line
             # reports and dashboard totals stay identical.
             try:
-                from mbm_automation.models import LineLayout
+                from mbm_automation.unit_lines import unit_line_keys
 
-                lines = list(
-                    LineLayout.objects.values_list("floor", "line_no").distinct()
-                )
+                lines = unit_line_keys()
                 if len(lines) == 1:
                     floor, line = int(lines[0][0] or 0), int(lines[0][1] or 0)
             except Exception:

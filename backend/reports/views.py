@@ -168,9 +168,9 @@ class QualityReportView(APIView):
         d = _parse_date(request.query_params.get("date"), get_today())
 
         # available lines (from layout, ERP names when possible)
-        layout = list(
-            LineLayout.objects.values("floor", "line_no").distinct().order_by("floor", "line_no")
-        )
+        from mbm_automation.unit_lines import unit_line_keys
+
+        layout = [{"floor": f, "line_no": ln} for f, ln in unit_line_keys()]
         line_ids = sorted({r["line_no"] for r in layout})
         names = {}
         try:
@@ -397,8 +397,10 @@ class DayEfficiencyReportView(APIView):
             d_to = d_from + timedelta(days=self.MAX_DAYS - 1)
         days = [d_from + timedelta(days=i) for i in range((d_to - d_from).days + 1)]
 
+        from mbm_automation.unit_lines import unit_line_keys
+
         layout = list(LineLayout.objects.all().values("floor", "line_no", "machin_no"))
-        line_keys = sorted({(r["floor"], r["line_no"]) for r in layout})
+        line_keys = unit_line_keys()
         machines_by_line = {
             key: {str(r["machin_no"]) for r in layout if (r["floor"], r["line_no"]) == key}
             for key in line_keys

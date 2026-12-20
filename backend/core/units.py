@@ -23,6 +23,11 @@ nothing is filtered.
 The table is created with raw DDL (``init_unit_access_table``) because this
 venv's MySQL driver blocks migrations; grants are managed with the
 ``set_user_units`` command or the Settings page (superusers).
+
+Tracked lines: a line normally shows up on the dashboards because it has
+stations in ``line_layout``. A line that has no stations yet can still be put
+on its unit's dashboards — with its ERP day target — by registering it in
+``unit_tracked_line`` (``set_unit_lines`` command).
 """
 
 from __future__ import annotations
@@ -50,12 +55,28 @@ CREATE TABLE IF NOT EXISTS {TABLE} (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
 """
 
+LINES_TABLE = "unit_tracked_line"
+_CREATE_LINES = f"""
+CREATE TABLE IF NOT EXISTS {LINES_TABLE} (
+  id BIGINT AUTO_INCREMENT PRIMARY KEY,
+  hr_unit_id INT NOT NULL,
+  hr_floor_id INT NOT NULL,
+  hr_line_id INT NOT NULL,
+  added_by VARCHAR(150) NULL,
+  created_at DATETIME NULL,
+  UNIQUE KEY uq_unit_line (hr_unit_id, hr_line_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+"""
+
 _UNITS_TTL = 600.0
 _GRANT_TTL = 15.0
+_TRACKED_TTL = 30.0
 
 _units_cache: tuple[float, list[dict]] | None = None
 _lines_cache: dict[int, tuple[float, tuple[int, ...]]] = {}
 _grant_cache: dict[int, tuple[float, tuple[int, ...]]] = {}
+# every tracked line: (unit, floor, line)
+_tracked_cache: tuple[float, tuple[tuple[int, int, int], ...]] | None = None
 
 # the unit the current request works in (None = unscoped)
 _current_unit: contextvars.ContextVar[int | None] = contextvars.ContextVar(
@@ -191,6 +212,119 @@ def line_in_sql(column: str = "line") -> str:
     if not ids:
         return " AND 1=0"
     return f" AND {column} IN ({', '.join(str(int(i)) for i in ids)})"
+
+
+# --------------------------------------------------------------------------
+# tracked lines (lines on a unit's dashboards before they have stations)
+# --------------------------------------------------------------------------
+def ensure_lines_table() -> None:
+    with connections[_CONN].cursor() as cur:
+        cur.execute(_CREATE_LINES)
+
+
+def _all_tracked() -> tuple[tuple[int, int, int], ...]:
+    global _tracked_cache
+    hit = _tracked_cache
+    if hit and (time.time() - hit[0]) < _TRACKED_TTL:
+        return hit[1]
+
+    def _read():
+        with connections[_CONN].cursor() as cur:
+            cur.execute(
+                f"SELECT hr_unit_id, hr_floor_id, hr_line_id FROM {LINES_TABLE} "
+                f"ORDER BY hr_unit_id, hr_floor_id, hr_line_id"
+            )
+            return tuple((int(u), int(f), int(l)) for u, f, l in cur.fetchall())
+
+    try:
+        rows = _read()
+    except Exception:
+        if hit:
+            return hit[1]  # database hiccup: keep the last known list
+        try:
+            ensure_lines_table()  # fresh environment: table not there yet
+            rows = _read()
+        except Exception:
+            return ()
+    _tracked_cache = (time.time(), rows)
+    return rows
+
+
+def tracked_line_keys(unit_id=None) -> list[tuple[int, int]]:
+    """``(floor, line)`` of the tracked lines of ``unit_id`` — by default the
+    active unit; every unit's when no unit is active."""
+    unit = current_unit_id() if unit_id is None else int(unit_id)
+    return [(f, l) for u, f, l in _all_tracked() if unit is None or u == unit]
+
+
+def unit_lines(unit_id) -> list[dict]:
+    """ERP lines of a unit: ``[{id, name, floor_id, floor_name}]``."""
+    with connections[_ERP].cursor() as cur:
+        cur.execute(
+            "SELECT l.hr_line_id, l.hr_line_name, l.hr_line_floor_id, f.hr_floor_name "
+            "FROM hr_line l LEFT JOIN hr_floor f ON f.hr_floor_id = l.hr_line_floor_id "
+            "WHERE l.hr_line_unit_id = %s AND l.deleted_at IS NULL "
+            "ORDER BY f.hr_floor_name, l.hr_line_id",
+            [int(unit_id)],
+        )
+        return [
+            {
+                "id": int(r[0]),
+                "name": (r[1] or "").strip(),
+                "floor_id": int(r[2] or 0),
+                "floor_name": (r[3] or "").strip(),
+            }
+            for r in cur.fetchall()
+        ]
+
+
+def resolve_line_arg(unit_id, value) -> dict:
+    """A line of the unit by its ERP name (``10``, ``A09``) or ``id:<hr_line_id>``."""
+    text = str(value).strip()
+    lines = unit_lines(unit_id)
+    if text.lower().startswith("id:"):
+        hits = [ln for ln in lines if str(ln["id"]) == text[3:].strip()]
+    else:
+        hits = [ln for ln in lines if ln["name"].upper() == text.upper()]
+    if not hits:
+        raise ValueError(f"Line '{value}' not found in this unit.")
+    if len(hits) > 1:
+        choices = ", ".join(f"id:{ln['id']} ({ln['floor_name']})" for ln in hits)
+        raise ValueError(f"Several lines are named '{value}' — use one of: {choices}.")
+    return hits[0]
+
+
+def add_tracked_line(unit_id, line: dict, added_by=None) -> None:
+    from django.utils import timezone
+
+    ensure_lines_table()
+    with connections[_CONN].cursor() as cur:
+        cur.execute(
+            f"INSERT INTO {LINES_TABLE} "
+            f"(hr_unit_id, hr_floor_id, hr_line_id, added_by, created_at) "
+            f"VALUES (%s, %s, %s, %s, %s) "
+            f"ON DUPLICATE KEY UPDATE hr_floor_id = VALUES(hr_floor_id)",
+            [int(unit_id), line["floor_id"], line["id"], added_by,
+             timezone.now().replace(tzinfo=None)],
+        )
+    _clear_tracked_cache()
+
+
+def remove_tracked_line(unit_id, line_id) -> int:
+    ensure_lines_table()
+    with connections[_CONN].cursor() as cur:
+        cur.execute(
+            f"DELETE FROM {LINES_TABLE} WHERE hr_unit_id = %s AND hr_line_id = %s",
+            [int(unit_id), int(line_id)],
+        )
+        removed = cur.rowcount
+    _clear_tracked_cache()
+    return removed
+
+
+def _clear_tracked_cache() -> None:
+    global _tracked_cache
+    _tracked_cache = None
 
 
 # --------------------------------------------------------------------------

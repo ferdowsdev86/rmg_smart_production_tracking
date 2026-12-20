@@ -67,7 +67,9 @@ class SewingLineDashboardView(APIView):
     """GET /api/automation/sewing-lines/<floor>/<line_no>/dashboard/?date=YYYY-MM-DD"""
 
     def get(self, request, floor: int, line_no: int):
-        if not LineLayout.objects.filter(floor=floor, line_no=line_no).exists():
+        from mbm_automation.unit_lines import is_unit_line
+
+        if not is_unit_line(floor, line_no):
             return Response({"detail": "Line not found in line_layout."}, status=404)
         on_date, err = _parse_log_date(request)
         if err is not None:

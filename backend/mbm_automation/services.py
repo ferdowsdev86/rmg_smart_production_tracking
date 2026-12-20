@@ -37,10 +37,10 @@ def _latest_log_subquery(field: str, on_date: Optional[date] = None):
 
 
 def list_sewing_lines():
-    rows = LineLayout.objects.values("floor", "line_no").distinct().order_by("floor", "line_no")
+    from mbm_automation.unit_lines import unit_line_keys
+
     lines = []
-    for row in rows:
-        floor, line_no = row["floor"], row["line_no"]
+    for floor, line_no in unit_line_keys():
         count = LineLayout.objects.filter(floor=floor, line_no=line_no).count()
         lines.append(
             {
