@@ -1,6 +1,7 @@
 """Grant a user the units they may work in (unit-wise separation).
 
     python manage.py set_user_units <username> <unit> [<unit> ...]
+    python manage.py set_user_units <username> --all
     python manage.py set_user_units <username> --none
     python manage.py set_user_units --list
 
@@ -22,6 +23,7 @@ class Command(BaseCommand):
     def add_arguments(self, parser):
         parser.add_argument("username", nargs="?")
         parser.add_argument("units", nargs="*", help="unit ids or short names")
+        parser.add_argument("--all", action="store_true", help="grant every unit")
         parser.add_argument("--none", action="store_true", help="remove every grant")
         parser.add_argument("--list", action="store_true", help="show units and grants")
 
@@ -48,9 +50,11 @@ class Command(BaseCommand):
 
         if options["none"]:
             wanted = []
+        elif options["all"]:
+            wanted = [u["id"] for u in units.all_units()]
         else:
             if not options["units"]:
-                raise CommandError("give at least one unit (or --none)")
+                raise CommandError("give at least one unit (or --all / --none)")
             try:
                 wanted = [units.resolve_unit_arg(v) for v in options["units"]]
             except ValueError as exc:
