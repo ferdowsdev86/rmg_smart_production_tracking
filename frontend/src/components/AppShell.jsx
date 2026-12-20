@@ -75,6 +75,7 @@ export function AppShell() {
   const location = useLocation();
   const clearSession = useAuthStore((s) => s.clearSession);
   const username = useAuthStore((s) => s.username);
+  const displayOnly = useAuthStore((s) => s.displayOnly);
   const unitId = useAuthStore((s) => s.unitId);
   const [drawerOpen, setDrawerOpen] = useState(false);
 
@@ -99,7 +100,16 @@ export function AppShell() {
           </div>
           <div className="text-sm font-semibold tracking-tight">Sewing-Automation (MBM)</div>
           <div className="text-xs text-slate-400 mt-1">Operations console</div>
-          {username ? <div className="text-xs text-slate-300 mt-2 truncate">{username}</div> : null}
+          {username ? (
+            <div className="mt-2 flex items-center gap-2 text-xs text-slate-300">
+              <span className="truncate">{username}</span>
+              {displayOnly ? (
+                <span className="shrink-0 rounded bg-amber-400/20 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-amber-300">
+                  View only
+                </span>
+              ) : null}
+            </div>
+          ) : null}
           <div className="mt-3">
             <div className="mb-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
               Unit
@@ -134,7 +144,12 @@ export function AppShell() {
                 </div>
                 <div className="min-w-0">
                   <div className="truncate text-sm font-semibold">Sewing-Automation</div>
-                  {username ? <div className="truncate text-[11px] text-slate-400">{username}</div> : null}
+                  {username ? (
+                    <div className="truncate text-[11px] text-slate-400">
+                      {username}
+                      {displayOnly ? " · view only" : ""}
+                    </div>
+                  ) : null}
                 </div>
               </div>
               <button

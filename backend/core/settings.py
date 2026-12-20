@@ -186,6 +186,8 @@ REST_FRAMEWORK = {
     "DEFAULT_PERMISSION_CLASSES": (
         "rest_framework.permissions.IsAuthenticated",
         "core.units.HasUnitAccess",
+        # display-only accounts may read everything of their unit, change nothing
+        "core.display_only.DisplayOnlyReadOnly",
     ),
     "DEFAULT_RENDERER_CLASSES": ("rest_framework.renderers.JSONRenderer",),
 }
