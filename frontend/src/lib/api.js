@@ -1,4 +1,5 @@
 import axios from "axios";
+import toast from "react-hot-toast";
 import { useAuthStore } from "../store/useAuthStore";
 
 const api = axios.create({
@@ -33,6 +34,14 @@ api.interceptors.response.use(
   async (error) => {
     const original = error.config;
     const status = error.response?.status;
+
+    // view-only account tried to change something: one clear message
+    const method = (original?.method || "get").toLowerCase();
+    if (status === 403 && method !== "get" && useAuthStore.getState().displayOnly) {
+      toast.error("View-only account — you can see everything but cannot change it.", {
+        id: "display-only",
+      });
+    }
 
     if (status !== 401 || !original || original._retry) {
       return Promise.reject(error);

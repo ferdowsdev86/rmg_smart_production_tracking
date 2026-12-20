@@ -31,6 +31,7 @@ class MeView(APIView):
 
     def get(self, request):
         from core import units
+        from core.display_only import is_display_only
         from mbm_automation.manhour_override import can_edit
 
         u = request.user
@@ -44,6 +45,7 @@ class MeView(APIView):
                 "can_edit_count_from": can_edit(u),
                 "units": units.user_units(u),
                 "can_manage_units": bool(u.is_superuser),
+                "display_only": is_display_only(u),
             }
         )
 

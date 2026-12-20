@@ -142,6 +142,10 @@ def _merged_results(on_date):
 
 
 class DailyNptStatusView(APIView):
+    # POST only re-derives the day's NPT rows from sewing_log (the list page
+    # calls it by itself every few seconds) — not a user edit.
+    display_only_allow = ("POST",)
+
     def get(self, request):
         on_date, err = _parse_date(request.query_params.get("date"))
         if err is not None:

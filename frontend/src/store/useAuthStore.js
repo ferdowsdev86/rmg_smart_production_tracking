@@ -19,6 +19,8 @@ export const useAuthStore = create((set, get) => ({
   units: null, // null = not loaded yet
   unitId: storedUnit(),
   isSuperuser: false,
+  // view-only account: the server refuses every change it tries to make
+  displayOnly: false,
   setSession: ({ access, refresh, username }) => {
     if (access) localStorage.setItem(STORAGE_ACCESS, access);
     if (refresh) localStorage.setItem(STORAGE_REFRESH, refresh);
@@ -41,6 +43,7 @@ export const useAuthStore = create((set, get) => ({
       unitId,
       username: me?.username ?? get().username,
       isSuperuser: !!me?.is_superuser,
+      displayOnly: !!me?.display_only,
     });
   },
   setUnit: (unitId) => {
@@ -60,6 +63,7 @@ export const useAuthStore = create((set, get) => ({
       units: null,
       unitId: storedUnit(),
       isSuperuser: false,
+      displayOnly: false,
     });
   },
 }));
