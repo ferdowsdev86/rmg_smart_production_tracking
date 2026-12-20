@@ -25,6 +25,7 @@ from mbm_automation.bundle_barcode import (
     production_qty_for_flag9,
 )
 from core.units import current_unit_id, line_in_sql
+from mbm_automation.unit_lines import unit_line_keys
 from mbm_automation.day_sew_target_views import _calc_hour_target, _parse_on_date
 from mbm_automation.hr_lookup import lookup_hr_profile, sewing_department_ids
 from mbm_automation.models import LineLayout, SewingLog
@@ -266,7 +267,9 @@ class FloorOverviewView(APIView):
         layout = list(
             LineLayout.objects.all().values("floor", "line_no", "machin_no")
         )
-        line_keys = sorted({(r["floor"], r["line_no"]) for r in layout})
+        # lines with stations + lines tracked for this unit without stations
+        # yet (they still get their ERP day target)
+        line_keys = unit_line_keys()
         machines_by_line = {
             key: sorted(r["machin_no"] for r in layout if (r["floor"], r["line_no"]) == key)
             for key in line_keys
@@ -930,7 +933,7 @@ class TargetOutputReportView(APIView):
         if (d_to - d_from).days > 62:
             return Response({"detail": "Date range too large (max 62 days)."}, status=400)
 
-        line_ids = sorted({r["line_no"] for r in LineLayout.objects.values("line_no")})
+        line_ids = sorted({ln for _, ln in unit_line_keys()})
 
         # date-wise floor target = latest target row per line per date, summed
         target_by_date: dict[str, int] = defaultdict(int)

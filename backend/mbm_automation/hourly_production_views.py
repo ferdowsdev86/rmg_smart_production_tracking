@@ -54,9 +54,9 @@ def _line_name(line_id) -> str:
 
 def _default_floor_line() -> tuple[int, int]:
     try:
-        from mbm_automation.models import LineLayout
+        from mbm_automation.unit_lines import unit_line_keys
 
-        lines = list(LineLayout.objects.values_list("floor", "line_no").distinct())
+        lines = unit_line_keys()
         if len(lines) == 1:
             return int(lines[0][0] or 0), int(lines[0][1] or 0)
     except Exception:
@@ -130,12 +130,9 @@ class HourlyProductionView(APIView):
             )
             line_opts = sorted({int(r[0]) for r in cursor.fetchall()})
         try:
-            from mbm_automation.models import LineLayout
+            from mbm_automation.unit_lines import unit_line_keys
 
-            line_opts = sorted(
-                set(line_opts)
-                | {int(l) for l in LineLayout.objects.values_list("line_no", flat=True)}
-            )
+            line_opts = sorted(set(line_opts) | {ln for _, ln in unit_line_keys()})
         except Exception:
             pass
         with connections["default"].cursor() as cursor:
