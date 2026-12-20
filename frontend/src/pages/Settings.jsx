@@ -16,8 +16,15 @@ function UserUnitsRow({ user, units, saving, onSave }) {
   const [picked, setPicked] = useState(user.unit_ids);
   const dirty = !sameSet(picked, user.unit_ids);
 
+  const hasAll = units.length > 0 && units.every((u) => picked.includes(u.id));
+
   function toggle(id) {
     setPicked((cur) => (cur.includes(id) ? cur.filter((x) => x !== id) : [...cur, id]));
+  }
+
+  // one click for "this user may work in every unit" (or to clear the row)
+  function toggleAll() {
+    setPicked(hasAll ? [] : units.map((u) => u.id));
   }
 
   return (
@@ -33,11 +40,30 @@ function UserUnitsRow({ user, units, saving, onSave }) {
           ) : null}
           {picked.length === 0 ? (
             <span className="rounded bg-amber-50 px-1.5 py-0.5 text-amber-700">No unit</span>
-          ) : null}
+          ) : (
+            <span className="rounded bg-slate-100 px-1.5 py-0.5 text-slate-600">
+              {hasAll ? "All units" : `${picked.length} unit${picked.length > 1 ? "s" : ""}`}
+            </span>
+          )}
         </div>
       </td>
       <td className="px-3 py-3">
         <div className="flex flex-wrap gap-1.5">
+          <button
+            type="button"
+            onClick={toggleAll}
+            aria-pressed={hasAll}
+            title={hasAll ? "Remove every unit" : "Give access to every unit"}
+            className={[
+              "inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-xs font-semibold transition-colors",
+              hasAll
+                ? "border-emerald-600 bg-emerald-600 text-white"
+                : "border-dashed border-slate-300 bg-slate-50 text-slate-700 hover:border-slate-400",
+            ].join(" ")}
+          >
+            {hasAll ? <Check className="h-3 w-3" /> : null}
+            All units
+          </button>
           {units.map((u) => {
             const on = picked.includes(u.id);
             return (
