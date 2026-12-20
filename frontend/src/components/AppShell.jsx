@@ -20,7 +20,9 @@ import {
   MonitorPlay,
   X,
 } from "lucide-react";
+import { queryClient } from "../lib/queryClient";
 import { useAuthStore } from "../store/useAuthStore";
+import { UnitSwitcher } from "./UnitSwitcher";
 
 const nav = [
   { to: "/", label: "Floor Dashboard", icon: LayoutDashboard },
@@ -73,6 +75,7 @@ export function AppShell() {
   const location = useLocation();
   const clearSession = useAuthStore((s) => s.clearSession);
   const username = useAuthStore((s) => s.username);
+  const unitId = useAuthStore((s) => s.unitId);
   const [drawerOpen, setDrawerOpen] = useState(false);
 
   // close the mobile drawer on every route change
@@ -82,6 +85,7 @@ export function AppShell() {
 
   function logout() {
     clearSession();
+    queryClient.clear(); // the next user must not see this user's cached data
     navigate("/login", { replace: true });
   }
 
@@ -96,6 +100,12 @@ export function AppShell() {
           <div className="text-sm font-semibold tracking-tight">Sewing-Automation (MBM)</div>
           <div className="text-xs text-slate-400 mt-1">Operations console</div>
           {username ? <div className="text-xs text-slate-300 mt-2 truncate">{username}</div> : null}
+          <div className="mt-3">
+            <div className="mb-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+              Unit
+            </div>
+            <UnitSwitcher />
+          </div>
         </div>
         <nav className="flex-1 px-3 py-4 space-y-1">
           <NavItems />
@@ -136,6 +146,12 @@ export function AppShell() {
                 <X className="h-5 w-5" />
               </button>
             </div>
+            <div className="border-b border-slate-700/60 px-4 py-3">
+              <div className="mb-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                Unit
+              </div>
+              <UnitSwitcher />
+            </div>
             <nav className="flex-1 space-y-1 overflow-y-auto px-3 py-4">
               <NavItems onNavigate={() => setDrawerOpen(false)} />
             </nav>
@@ -165,11 +181,18 @@ export function AppShell() {
             <Menu className="h-5 w-5" />
           </button>
           <img src="/mbm-logo.png" alt="MBM Group" className="h-7 w-auto" />
-          <span className="truncate text-sm font-semibold text-slate-800">Sewing-Automation</span>
+          <span className="min-w-0 flex-1 truncate text-sm font-semibold text-slate-800">
+            Sewing-Automation
+          </span>
+          <div className="shrink-0">
+            <UnitSwitcher variant="light" />
+          </div>
         </div>
 
         <div className="p-3 pb-24 md:p-8 md:pb-8 max-w-7xl mx-auto">
-          <Outlet />
+          {/* keyed by unit: switching unit remounts the page, so its local
+              state (selected line, date pickers, open rows) starts fresh */}
+          <Outlet key={unitId ?? "no-unit"} />
         </div>
 
         {/* mobile bottom quick nav */}

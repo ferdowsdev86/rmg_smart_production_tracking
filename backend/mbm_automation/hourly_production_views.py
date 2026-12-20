@@ -20,6 +20,7 @@ from django.db import connections
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from core.units import current_unit_id, line_allowed, line_in_sql
 from mbm_automation.day_sew_target_views import _parse_on_date
 
 MANUAL_MARK = "MANUAL"
@@ -73,7 +74,7 @@ class HourlyProductionView(APIView):
                 "SELECT COALESCE(line,0) line, COALESCE(buyer,'') buyer, "
                 "COALESCE(style,'') style, COALESCE(po,'') po, "
                 "HOUR(created_at) h, MAX(pass_qty) p "
-                "FROM day_qc_diffect WHERE date = %s "
+                "FROM day_qc_diffect WHERE date = %s " + line_in_sql("line") + " "
                 "GROUP BY COALESCE(bcss_id, bundle_id), created_at, COALESCE(line,0), "
                 "COALESCE(buyer,''), COALESCE(style,''), COALESCE(po,'')) t "
                 "GROUP BY line, buyer, style, po, h",
@@ -86,7 +87,7 @@ class HourlyProductionView(APIView):
                 "COALESCE(SUM(dq),0), COALESCE(SUM(rq),0), COALESCE(SUM(rp),0) FROM ("
                 "SELECT MAX(qc_check) qc, MAX(pass_qty) p, SUM(defect_qty) dq, "
                 "MAX(reject_qty) rq, MAX(diffect_to_pass) rp "
-                "FROM day_qc_diffect WHERE date = %s "
+                "FROM day_qc_diffect WHERE date = %s " + line_in_sql("line") + " "
                 "GROUP BY COALESCE(bcss_id, bundle_id), created_at) t",
                 [on_date],
             )
@@ -98,6 +99,7 @@ class HourlyProductionView(APIView):
                 "SELECT DISTINCT COALESCE(buyer,''), COALESCE(style,''), COALESCE(po,'') "
                 "FROM day_qc_diffect "
                 "WHERE date >= DATE_SUB(%s, INTERVAL 30 DAY) AND COALESCE(style,'') <> '' "
+                + line_in_sql("line") + " "
                 "ORDER BY 2 LIMIT 300",
                 [on_date],
             )
@@ -108,7 +110,8 @@ class HourlyProductionView(APIView):
             cursor.execute(
                 "SELECT id, HOUR(created_at), COALESCE(buyer,''), COALESCE(style,''), "
                 "COALESCE(po,''), pass_qty, COALESCE(line,0) FROM day_qc_diffect "
-                "WHERE date = %s AND machin_code = %s ORDER BY created_at, id",
+                "WHERE date = %s AND machin_code = %s" + line_in_sql("line") + " "
+                "ORDER BY created_at, id",
                 [on_date, MANUAL_MARK],
             )
             manual = [
@@ -121,7 +124,8 @@ class HourlyProductionView(APIView):
             # line choices: layout lines + lines seen recently in day_qc
             cursor.execute(
                 "SELECT DISTINCT line FROM day_qc_diffect "
-                "WHERE date >= DATE_SUB(%s, INTERVAL 30 DAY) AND line > 0",
+                "WHERE date >= DATE_SUB(%s, INTERVAL 30 DAY) AND line > 0"
+                + line_in_sql("line"),
                 [on_date],
             )
             line_opts = sorted({int(r[0]) for r in cursor.fetchall()})
@@ -201,6 +205,11 @@ class HourlyProductionView(APIView):
                 line = int(data["line"])
         except (TypeError, ValueError):
             return Response({"detail": "line must be a number."}, status=400)
+        # unit-wise separation: the entry must sit on a line of the active unit
+        if current_unit_id() is not None and not (line and line_allowed(line)):
+            return Response(
+                {"detail": "Select a line of the current unit."}, status=400
+            )
         created = datetime.combine(on_date, datetime.min.time()).replace(hour=hour)
         with connections["default"].cursor() as cursor:
             cursor.execute(
@@ -225,7 +234,9 @@ class HourlyProductionView(APIView):
             row_id = 0
         with connections["default"].cursor() as cursor:
             cursor.execute(
-                "SELECT date, machin_code FROM day_qc_diffect WHERE id = %s", [row_id]
+                "SELECT date, machin_code FROM day_qc_diffect WHERE id = %s"
+                + line_in_sql("line"),
+                [row_id],
             )
             row = cursor.fetchone()
             if not row or (row[1] or "") != MANUAL_MARK:
@@ -251,10 +262,15 @@ class HourlyProductionView(APIView):
                     params.append(str(data.get(field) or "").strip()[:100] or None)
             if data.get("line") not in (None, ""):
                 try:
-                    sets.append("line=%s")
-                    params.append(int(data["line"]))
+                    new_line = int(data["line"])
                 except (TypeError, ValueError):
                     return Response({"detail": "line must be a number."}, status=400)
+                if not line_allowed(new_line):
+                    return Response(
+                        {"detail": "Select a line of the current unit."}, status=400
+                    )
+                sets.append("line=%s")
+                params.append(new_line)
             if not sets:
                 return Response({"detail": "Nothing to update."}, status=400)
             cursor.execute(
@@ -273,7 +289,9 @@ class HourlyProductionView(APIView):
             row_id = 0
         with connections["default"].cursor() as cursor:
             cursor.execute(
-                "SELECT machin_code FROM day_qc_diffect WHERE id = %s", [row_id]
+                "SELECT machin_code FROM day_qc_diffect WHERE id = %s"
+                + line_in_sql("line"),
+                [row_id],
             )
             row = cursor.fetchone()
             if not row or (row[0] or "") != MANUAL_MARK:

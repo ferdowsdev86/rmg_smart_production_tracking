@@ -24,6 +24,7 @@ from mbm_automation.bundle_barcode import (
     flag9_is_empty,
     production_qty_for_flag9,
 )
+from core.units import current_unit_id, line_in_sql
 from mbm_automation.day_sew_target_views import _calc_hour_target, _parse_on_date
 from mbm_automation.hr_lookup import lookup_hr_profile, sewing_department_ids
 from mbm_automation.models import LineLayout, SewingLog
@@ -382,7 +383,7 @@ class FloorOverviewView(APIView):
                     "MAX(reject_qty), COALESCE(MAX(diffect_to_pass), 0), "
                     "COALESCE(MAX(reject_to_pass), 0), HOUR(created_at), "
                     "COALESCE(MAX(qc_check), 0) "
-                    "FROM day_qc_diffect WHERE date = %s "
+                    "FROM day_qc_diffect WHERE date = %s " + line_in_sql("line") + " "
                     "GROUP BY floor, line, bundle_id, created_at",
                     [on_date],
                 )
@@ -603,7 +604,7 @@ class FloorOverviewView(APIView):
             with connections["default"].cursor() as cursor:
                 cursor.execute(
                     "SELECT COALESCE(style, ''), MAX(pass_qty) "
-                    "FROM day_qc_diffect WHERE date = %s "
+                    "FROM day_qc_diffect WHERE date = %s " + line_in_sql("line") + " "
                     "GROUP BY style, bundle_id, created_at",
                     [on_date],
                 )
@@ -810,7 +811,7 @@ class FloorOverviewDetailView(APIView):
                     "MAX(d.operator_id), HOUR(MIN(h.created_at)), MAX(d.style) "
                     "FROM hour_quality_diffect h "
                     "JOIN day_qc_diffect d ON d.id = h.day_qc_diffect_id "
-                    "WHERE d.date = %s AND h.diffect_qty > 0 "
+                    "WHERE d.date = %s AND h.diffect_qty > 0 " + line_in_sql("d.line") + " "
                     "GROUP BY d.part_no, d.bundle_id, h.diffect_code, h.diffect_name "
                     "ORDER BY 5 DESC",
                     [on_date],
@@ -839,7 +840,7 @@ class FloorOverviewDetailView(APIView):
                 "SELECT bundle_id, MAX(style), MAX(part_no), MAX(bundle_qty), "
                 "MAX(pass_qty), COALESCE(SUM(defect_qty), 0), MAX(reject_qty), "
                 "COALESCE(MAX(diffect_to_pass), 0), COALESCE(MAX(reject_to_pass), 0) "
-                "FROM day_qc_diffect WHERE date = %s "
+                "FROM day_qc_diffect WHERE date = %s " + line_in_sql("line") + " "
                 "GROUP BY bundle_id, created_at",
                 [on_date],
             )
@@ -964,7 +965,7 @@ class TargetOutputReportView(APIView):
                 "MAX(bundle_qty), MAX(pass_qty), COALESCE(SUM(defect_qty), 0), "
                 "MAX(reject_qty), COALESCE(MAX(diffect_to_pass), 0), "
                 "COALESCE(MAX(reject_to_pass), 0), COALESCE(MAX(qc_check), 0) "
-                "FROM day_qc_diffect WHERE date BETWEEN %s AND %s "
+                "FROM day_qc_diffect WHERE date BETWEEN %s AND %s " + line_in_sql("line") + " "
                 "GROUP BY date, style, mbm_order, po, color, bundle_id, created_at",
                 [d_from, d_to],
             )
@@ -1060,6 +1061,12 @@ _STAFF_CACHE: dict[str, tuple[float, tuple]] = {}
 _STAFF_CACHE_TTL_SECONDS = 30.0
 
 
+def _staff_cache_key(on_date) -> str:
+    """The summary covers the machines of the active unit only, so it is
+    cached per unit + date."""
+    return f"{current_unit_id() or 0}:{on_date.isoformat()}"
+
+
 def staff_punch_summary(on_date) -> tuple[dict[str, list[dict]], dict, dict[str, dict]]:
     """Per-machine SEWING-staff punch rows + line totals for one day.
 
@@ -1074,7 +1081,7 @@ def staff_punch_summary(on_date) -> tuple[dict[str, list[dict]], dict, dict[str,
     last out on that machine, one 1h break) for machine-hour sums."""
     import time as _time
 
-    cache_key = on_date.isoformat()
+    cache_key = _staff_cache_key(on_date)
     hit = _STAFF_CACHE.get(cache_key)
     if hit and (_time.time() - hit[0]) < _STAFF_CACHE_TTL_SECONDS:
         return hit[1]
@@ -1320,6 +1327,9 @@ class ManHourCountFromView(APIView):
         except (TypeError, ValueError):
             return Response({"detail": "machin_no is required."}, status=400)
 
+        if not LineLayout.objects.filter(machin_no=machin_no).exists():
+            return Response({"detail": "Machine not found in this unit."}, status=404)
+
         count_from = d.get("count_from")
         if count_from not in (None, "") and manhour_override._parse_hhmm(count_from) is None:
             return Response({"detail": "count_from must be HH:MM (24h)."}, status=400)
@@ -1328,7 +1338,7 @@ class ManHourCountFromView(APIView):
             on_date, machin_no, count_from, user=request.user, note=(d.get("note") or None)
         )
         # the day's summary is cached ~30s — drop it so the new man hours show
-        _STAFF_CACHE.pop(on_date.isoformat(), None)
+        _STAFF_CACHE.pop(_staff_cache_key(on_date), None)
 
         machines, totals, _persons, machine_hours = staff_punch_summary(on_date)
         return Response(

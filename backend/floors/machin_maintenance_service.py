@@ -14,19 +14,28 @@ from typing import Optional
 
 from django.utils import timezone
 
+from core.units import current_unit_id
 from floors.models import MachinLibrary
-from mbm_automation.models import SewingLog
+from mbm_automation.models import LineLayout, SewingLog
+
+
+def scoped_machine_ids() -> set[int] | None:
+    """Machine numbers of the active unit (its line-layout stations plus its
+    machine-library entries), or ``None`` when no unit is active."""
+    if current_unit_id() is None:
+        return None
+    return {int(m) for m in LineLayout.objects.values_list("machin_no", flat=True)} | {
+        int(m) for m in MachinLibrary.objects.values_list("machin_no", flat=True)
+    }
 
 
 def available_machine_ids() -> set[int]:
-    """Distinct machin_id values from sewing_log where flag9 = 1."""
-    return {
-        int(mid)
-        for mid in SewingLog.objects.filter(flag9=1)
-        .exclude(machin_id__isnull=True)
-        .values_list("machin_id", flat=True)
-        .distinct()
-    }
+    """Distinct machin_id values from sewing_log where flag9 = 1 (active unit)."""
+    qs = SewingLog.objects.filter(flag9=1).exclude(machin_id__isnull=True)
+    scoped = scoped_machine_ids()
+    if scoped is not None:
+        qs = qs.filter(machin_id__in=scoped)
+    return {int(mid) for mid in qs.values_list("machin_id", flat=True).distinct()}
 
 
 def machine_name_map(machin_nos) -> dict[int, str]:
@@ -63,6 +72,9 @@ def derive_daily_machine_maintenance(on_date: Optional[date_cls] = None) -> list
     logs = SewingLog.objects.filter(logged_at__date=on_date, flag4=1).exclude(
         machin_id__isnull=True
     )
+    scoped = scoped_machine_ids()
+    if scoped is not None:
+        logs = logs.filter(machin_id__in=scoped)
 
     agg: dict[int, dict] = defaultdict(
         lambda: {"count": 0, "first": None, "last": None, "events": []}

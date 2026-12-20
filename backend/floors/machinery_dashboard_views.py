@@ -23,7 +23,12 @@ def _is_inactive(machine: MachinLibrary) -> bool:
 
 
 def _unit_label(unit) -> str:
-    return MachinLibrary.UNIT_LABELS.get(unit, "Unassigned")
+    if unit in MachinLibrary.UNIT_LABELS:
+        return MachinLibrary.UNIT_LABELS[unit]
+    from core.units import unit_info
+
+    info = unit_info(unit) if unit else None
+    return info["short_name"] if info else "Unassigned"
 
 
 class MachineryDashboardView(APIView):
@@ -60,9 +65,14 @@ class MachineryDashboardView(APIView):
         ]
 
         # Maintenance troubles (every record counts once), grouped by machine_id.
-        trouble_rows = DailyMachinMaintanance.objects.values("machine_id").annotate(
-            troubles=Count("id")
-        )
+        # machines are already limited to the active unit (scoped manager);
+        # count only their maintenance records
+        from core.units import current_unit_id
+
+        trouble_qs = DailyMachinMaintanance.objects.all()
+        if current_unit_id() is not None:
+            trouble_qs = trouble_qs.filter(machine_id__in=[m.machin_no for m in machines])
+        trouble_rows = trouble_qs.values("machine_id").annotate(troubles=Count("id"))
         trouble_by_machine = {r["machine_id"]: r["troubles"] for r in trouble_rows}
         total_troubles = sum(trouble_by_machine.values())
 

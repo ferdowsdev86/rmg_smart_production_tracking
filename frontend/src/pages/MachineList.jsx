@@ -145,6 +145,9 @@ function MachineViewModal({ machine, onClose }) {
 
 function MachineFormModal({ open, initial, onClose, onSubmit, saving }) {
   const [form, setForm] = useState(initial ?? EMPTY_FORM);
+  // a machine always belongs to the unit the user is working in
+  const activeUnitId = useAuthStore((s) => s.unitId);
+  const activeUnit = useAuthStore((s) => (s.units || []).find((u) => u.id === s.unitId));
 
   useEffect(() => {
     if (!open) return;
@@ -185,7 +188,7 @@ function MachineFormModal({ open, initial, onClose, onSubmit, saving }) {
       model_no: form.model_no.trim(),
       floor: Number(form.floor) || 0,
       line: Number(form.line) || 0,
-      unit: form.unit === "" ? null : Number(form.unit),
+      unit: activeUnitId ?? (form.unit === "" ? null : Number(form.unit)),
       owner: Number(form.owner),
       is_active: Number(form.is_active),
       supplier_name: form.supplier_name.trim(),
@@ -271,16 +274,12 @@ function MachineFormModal({ open, initial, onClose, onSubmit, saving }) {
           <div className="grid grid-cols-2 gap-3">
             <label className="text-xs font-medium text-slate-600">
               Unit
-              <select
-                className={inputCls}
-                value={form.unit}
-                onChange={(e) => update({ unit: e.target.value })}
-              >
-                <option value="">Unassigned</option>
-                <option value={1}>MBM</option>
-                <option value={2}>CEIL</option>
-                <option value={3}>AQL</option>
-              </select>
+              <input
+                className={`${inputCls} bg-slate-50 text-slate-600`}
+                value={activeUnit?.short_name || "—"}
+                title={activeUnit?.name || ""}
+                readOnly
+              />
             </label>
             <label className="text-xs font-medium text-slate-600">
               Ownership

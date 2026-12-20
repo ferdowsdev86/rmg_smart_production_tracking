@@ -19,9 +19,21 @@ from rest_framework import status
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from core.units import current_unit_id, line_allowed
 from mbm_automation.bundle_barcode import lookup_bundle_by_barcode
 
 logger = logging.getLogger(__name__)
+
+_OTHER_UNIT = {"found": False, "detail": "This bundle belongs to another unit."}
+
+
+def _outside_unit(lines) -> bool:
+    """Unit-wise separation: True when the bundle was scanned at stations and
+    none of those lines belongs to the active unit."""
+    if current_unit_id() is None:
+        return False
+    seen = {int(l or 0) for l in lines} - {0}
+    return bool(seen) and not any(line_allowed(l) for l in seen)
 
 def _sibling_parts(barcode: str) -> list[dict]:
     """All parts of the scanned bundle: [{barcode, part_name}, ...].
@@ -219,6 +231,10 @@ class QualityBundleView(APIView):
             {"barcode": barcode, "part_name": bundle.get("part_name") or "—"}
         ]
         rows_by_barcode = _count_rows_many([p["barcode"] for p in parts])
+        if _outside_unit(r.get("line") for lst in rows_by_barcode.values() for r in lst):
+            return Response(
+                {**_OTHER_UNIT, "barcode": barcode}, status=status.HTTP_404_NOT_FOUND
+            )
         # Pass is bundle-level now (one day_qc row per save, keyed by
         # bcss_id; legacy per-part rows still counted inside the helper).
         bundle_pass = _group_total_pass(bundle, barcode)
@@ -335,6 +351,8 @@ class QualityCheckView(APIView):
         qty = int(bundle.get("qty") or 0)
         part_name = (bundle.get("part_name") or "").strip()
         rows = _count_rows(barcode)
+        if _outside_unit(r.get("line") for r in rows):
+            return Response(_OTHER_UNIT, status=status.HTTP_404_NOT_FOUND)
         if not rows:
             # Part never scanned at a station — create a QC-only row
             # (machin_id=0) so every part of the bundle can be checked and
@@ -351,6 +369,8 @@ class QualityCheckView(APIView):
                         break
             except Exception:
                 pass
+            if _outside_unit([sib_line]):
+                return Response(_OTHER_UNIT, status=status.HTTP_404_NOT_FOUND)
             from django.utils import timezone as _qtz
 
             with connections["default"].cursor() as cursor:

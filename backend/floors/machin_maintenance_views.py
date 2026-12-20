@@ -11,6 +11,7 @@ from floors.machin_maintenance_service import (
     available_machines,
     derive_daily_machine_maintenance,
     machine_name_map,
+    scoped_machine_ids,
 )
 from floors.models import DailyMachinMaintanance
 
@@ -24,6 +25,11 @@ class DailyMachinMaintananceViewSet(viewsets.ModelViewSet):
     def get_queryset(self):
         qs = super().get_queryset()
         params = self.request.query_params
+
+        # unit-wise separation: only the active unit's machines
+        scoped = scoped_machine_ids()
+        if scoped is not None:
+            qs = qs.filter(machine_id__in=scoped)
 
         machine_id = params.get("machine_id")
         if machine_id not in (None, ""):

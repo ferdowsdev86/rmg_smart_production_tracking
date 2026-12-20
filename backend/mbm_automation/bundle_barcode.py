@@ -185,8 +185,10 @@ def _floor_line_for_machine(machin_id: int) -> tuple[int, int]:
     try:
         from mbm_automation.models import LineLayout
 
+        # a machine's line is a fact about the machine, not about who is
+        # looking — resolve it across every unit (all_units = unscoped)
         row = (
-            LineLayout.objects.filter(machin_no=machin_id)
+            LineLayout.all_units.filter(machin_no=machin_id)
             .values("floor", "line_no")
             .first()
         )

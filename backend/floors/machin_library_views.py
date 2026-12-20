@@ -1,6 +1,8 @@
 """CRUD API for machin_library (machine master list)."""
 
 from django.db.models import Q
+
+from core.units import current_unit_id
 from rest_framework import viewsets
 from rest_framework.response import Response
 
@@ -43,7 +45,9 @@ class MachinLibraryViewSet(viewsets.ModelViewSet):
     queryset = MachinLibrary.objects.all().order_by("machin_no")
 
     def get_queryset(self):
-        qs = super().get_queryset()
+        # Build the queryset per request: the class-level one was created at
+        # import time, before any unit was active, so it is not unit-scoped.
+        qs = MachinLibrary.objects.all().order_by("machin_no")
         params = self.request.query_params
 
         search = (params.get("search") or "").strip()
@@ -97,6 +101,15 @@ class MachinLibraryViewSet(viewsets.ModelViewSet):
         ctx = super().get_serializer_context()
         ctx["line_map"] = getattr(self, "_line_map", {})
         return ctx
+
+    # A machine always belongs to the unit the user is working in.
+    def perform_create(self, serializer):
+        unit = current_unit_id()
+        serializer.save(**({"unit": unit} if unit is not None else {}))
+
+    def perform_update(self, serializer):
+        unit = current_unit_id()
+        serializer.save(**({"unit": unit} if unit is not None else {}))
 
     def list(self, request, *args, **kwargs):
         queryset = self.filter_queryset(self.get_queryset())

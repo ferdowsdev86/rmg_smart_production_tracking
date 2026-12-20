@@ -5,7 +5,7 @@ from django.http import JsonResponse
 from django.urls import include, path
 from rest_framework_simplejwt.views import TokenRefreshView
 
-from core.auth import EmailOrUsernameTokenObtainPairView, MeView
+from core.auth import EmailOrUsernameTokenObtainPairView, MeView, UnitAccessView
 
 
 def health(_request):
@@ -18,6 +18,8 @@ urlpatterns = [
     path("api/auth/token/", EmailOrUsernameTokenObtainPairView.as_view(), name="token_obtain_pair"),
     path("api/auth/token/refresh/", TokenRefreshView.as_view(), name="token_refresh"),
     path("api/auth/me/", MeView.as_view(), name="auth_me"),
+    path("api/auth/unit-access/", UnitAccessView.as_view(), name="unit_access"),
+    path("api/auth/unit-access/<int:user_id>/", UnitAccessView.as_view(), name="unit_access_user"),
     path("api/floors/", include("floors.urls")),
     path("api/employees/", include("employees.urls")),
     path("api/camera/", include("attendance.urls")),

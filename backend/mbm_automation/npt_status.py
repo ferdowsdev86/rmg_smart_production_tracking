@@ -253,6 +253,12 @@ def build_daily_npt_list(on_date: Optional[date] = None) -> list[dict]:
         .exclude(machin_id__isnull=True)
         .order_by("machin_id", "logged_at", "id")
     )
+    # unit-wise separation: floor_line already holds only the active unit's
+    # machines (scoped LineLayout) — ignore every other machine's logs
+    from core.units import current_unit_id
+
+    if current_unit_id() is not None:
+        logs = logs.filter(machin_id__in=list(floor_line))
 
     by_machine: dict[int, list] = {}
 

@@ -19,6 +19,13 @@ from floors.services import get_today
 from reports.npt_summary import npt_summary_report
 
 
+def _unit_line_sql(column: str = "line") -> str:
+    """Unit-wise separation: SQL limiting ``column`` to the active unit's lines."""
+    from core.units import line_in_sql
+
+    return line_in_sql(column)
+
+
 def _parse_date(val: str | None, default: date) -> date:
     if not val:
         return default
@@ -191,9 +198,17 @@ class QualityReportView(APIView):
         except (TypeError, ValueError):
             return Response({"detail": "Invalid floor/line."}, status=400)
 
+        # unit-wise separation: `lines` holds only the active unit's lines, so
+        # a line outside it (or a unit without lines) reports nothing
+        from core.units import current_unit_id
+
+        scoped = current_unit_id() is not None
+        if scoped and not any(int(l["line"]) == line for l in lines):
+            floor, line = -1, -1
+
         # Rows saved without a station scan carry floor/line 0; when the
         # factory runs a single line they belong to it (matches the dashboard).
-        if len(lines) == 1:
+        if len(lines) == 1 and not scoped:
             where = "date = %s AND ((floor = %s AND line = %s) OR (floor = 0 AND line = 0))"
         else:
             where = "date = %s AND floor = %s AND line = %s"
@@ -454,7 +469,7 @@ class DayEfficiencyReportView(APIView):
             cursor.execute(
                 "SELECT date, floor, line, COALESCE(style, ''), bundle_id, created_at, "
                 "MAX(pass_qty) FROM day_qc_diffect "
-                "WHERE date BETWEEN %s AND %s "
+                "WHERE date BETWEEN %s AND %s " + _unit_line_sql("line") + " "
                 "GROUP BY date, floor, line, style, bundle_id, created_at",
                 [d_from, d_to],
             )
