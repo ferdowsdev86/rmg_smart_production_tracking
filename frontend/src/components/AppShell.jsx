@@ -35,7 +35,7 @@ const nav = [
   { to: "/sewing-line", label: "Sewing Line", icon: Workflow },
   { to: "/sewing-tv", label: "Sewing TV Board", icon: MonitorPlay },
   { to: "/stations", label: "Station View", icon: LayoutGrid },
-  { to: "/setup", label: "Station Setup", icon: SlidersHorizontal },
+  { to: "/setup", label: "NPT Library", icon: SlidersHorizontal },
   { to: "/camera", label: "Camera Monitor", icon: Camera },
   { to: "/quality-check", label: "Quality Check", icon: BadgeCheck },
   { to: "/reports", label: "Reports", icon: LineChart },
