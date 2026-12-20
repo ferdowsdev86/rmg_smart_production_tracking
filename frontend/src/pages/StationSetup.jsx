@@ -385,9 +385,19 @@ export default function StationSetup() {
 
   return (
     <div className="space-y-4">
-      <header className="flex flex-col gap-3 lg:flex-row lg:items-end lg:justify-between">
+      <header>
+        <h1 className="text-2xl font-semibold text-slate-900">NPT Library</h1>
+        <p className="text-sm text-slate-600 mt-1">
+          NPT reasons per category — used by the devices, the Daily NPT list and the reports.
+        </p>
+      </header>
+
+      <NptTypeSetup />
+
+      {/* the older station-layout tools stay available below the library */}
+      <div className="flex flex-col gap-3 pt-2 lg:flex-row lg:items-end lg:justify-between">
         <div>
-          <h1 className="text-2xl font-semibold text-slate-900">Station Setup</h1>
+          <h2 className="text-lg font-semibold text-slate-900">Station layout</h2>
           <p className="text-sm text-slate-600 mt-1">
             Drag rows to reorder stations, edit operation / machine / SAM / skill, then save.
           </p>
@@ -445,7 +455,7 @@ export default function StationSetup() {
             </button>
           </div>
         </div>
-      </header>
+      </div>
 
       {isLoading ? (
         <div className="text-sm text-slate-600">Loading stations…</div>
@@ -465,8 +475,6 @@ export default function StationSetup() {
           </SortableContext>
         </DndContext>
       )}
-
-      <NptTypeSetup />
     </div>
   );
 }
