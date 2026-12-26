@@ -20,6 +20,7 @@ import SewingLineDashboard from "./pages/SewingLineDashboard";
 import SewingTvBoard from "./pages/SewingTvBoard";
 import QualityCheck from "./pages/QualityCheck";
 import Login from "./pages/Login";
+import OperationBulletinPage from "./pages/OperationBulletinPage";
 
 export default function App() {
   return (
@@ -31,6 +32,7 @@ export default function App() {
             <Route index element={<LiveDashboard />} />
             <Route path="classic-dashboard" element={<FloorDashboard />} />
             <Route path="lines" element={<LineDiagram />} />
+            <Route path="operation-bulletin" element={<OperationBulletinPage />} />
             <Route path="line-layout" element={<SewingLinePlanner />} />
             <Route path="machin-manpower-layout" element={<MachinManpowerLayout />} />
             <Route path="machinery-dashboard" element={<MachineryDashboard />} />

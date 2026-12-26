@@ -356,22 +356,60 @@ def erp_bulletin_view(request, obm_id: int):
     return Response(data)
 
 
+@api_view(["POST"])
+def erp_bulletin_create_view(request):
+    """POST /api/line-planner/erp/bulletin/ — a new bulletin (the ERP's "Add
+    New"). Body: {master:{buyer_id, style_id, line_id, …}, parts:[…]}."""
+    try:
+        return Response(erp_bulletin.create(request.data or {}), status=201)
+    except erp_bulletin.BulletinError as e:
+        return Response({"detail": str(e)}, status=e.status)
+
+
 @api_view(["GET"])
 def erp_bulletin_attributes_view(request):
-    """GET /api/line-planner/erp/bulletin-attributes/ — parts, pressure foots,
-    folders, guides and layout ids for the bulletin's pick lists."""
-    return Response(erp_bulletin.attributes())
+    """GET /api/line-planner/erp/bulletin-attributes/ — the bulletin's pick
+    lists: parts, pressure foots, folders, guides, layout ids, and (for a new
+    bulletin) the active unit, its lines and the buyers."""
+    try:
+        return Response(erp_bulletin.attributes())
+    except erp_bulletin.BulletinError as e:
+        return Response({"detail": str(e)}, status=e.status)
 
 
 @api_view(["GET"])
-def erp_bulletin_part_operations_view(request, obm_id: int):
-    """GET /api/line-planner/erp/bulletin/<obm_id>/part-operations/?part_id=
+def erp_bulletin_part_operations_view(request):
+    """GET /api/line-planner/erp/bulletin-part-operations/?part_id=
 
-    The configured operations of one part for the bulletin's own unit."""
+    The active unit's configured operations of one part ("Add Operations")."""
+    from core.units import current_unit_id
+
+    part_id = _i(request.query_params.get("part_id"))
+    unit_id = current_unit_id()
+    if not part_id or unit_id is None:
+        return Response({"detail": "part_id is required."}, status=400)
+    return Response(erp_bulletin.part_operations(unit_id, part_id))
+
+
+@api_view(["GET"])
+def erp_bulletin_styles_view(request):
+    """GET /api/line-planner/erp/bulletin-styles/?buyer_id=&search= — a buyer's
+    styles (new bulletin). With style_id= it returns that style's order qty."""
+    p = request.query_params
+    style_id = _i(p.get("style_id"))
+    if style_id:
+        return Response({"qty": erp_bulletin.style_qty(style_id)})
+    buyer_id = _i(p.get("buyer_id"))
+    if not buyer_id:
+        return Response({"detail": "buyer_id is required."}, status=400)
+    return Response(erp_bulletin.style_search(buyer_id, (p.get("search") or "").strip()))
+
+
+@api_view(["GET"])
+def erp_bulletin_shipment_view(request, obm_id: int):
+    """GET /api/line-planner/erp/bulletin/<obm_id>/shipment/ — first sewing
+    date and first shipment date of the bulletin's style (details view)."""
     m = erp_bulletin.master(obm_id)
     if not m:
         return Response({"detail": "Operation bulletin not found."}, status=404)
-    part_id = _i(request.query_params.get("part_id"))
-    if not part_id:
-        return Response({"detail": "part_id is required."}, status=400)
-    return Response(erp_bulletin.part_operations(m["hr_unit_id"], part_id))
+    return Response(erp_bulletin.shipment_info(m["style_id"]))
