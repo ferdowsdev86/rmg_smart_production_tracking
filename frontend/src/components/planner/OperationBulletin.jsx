@@ -1,0 +1,993 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import toast from "react-hot-toast";
+import {
+  ArrowDown,
+  ArrowUp,
+  CheckCircle2,
+  ChevronDown,
+  ChevronLeft,
+  ClipboardList,
+  Copy,
+  FolderOpen,
+  GripVertical,
+  ListPlus,
+  Maximize2,
+  Minimize2,
+  RefreshCw,
+  Save,
+  Search,
+  Trash2,
+  X,
+} from "lucide-react";
+
+import api from "../../lib/api";
+import { useAuthStore } from "../../store/useAuthStore";
+
+/**
+ * Operation Bulletin — the ERP's "Edit Operation Breakdown" screen
+ * (erp.mbm.group/industrial_engineering/operation-breakdown) inside the Sewing
+ * Line Layout Planner. Same fields, same calculations, same tables: Update
+ * writes to the ERP operation breakdown of the selected style + line.
+ */
+
+const num = (v) => {
+  const n = parseFloat(v);
+  return Number.isFinite(n) ? n : 0;
+};
+const show = (v) => (v === null || v === undefined ? "" : v);
+const sum = (ops, key) => ops.reduce((t, o) => t + num(o[key]), 0);
+
+let keySeq = 0;
+const newKey = () => `n${++keySeq}`;
+
+function withSerial(parts) {
+  let sl = 0;
+  return parts.map((p) => ({
+    ...p,
+    operations: p.operations.map((o) => ({ ...o, sl: ++sl })),
+  }));
+}
+
+/** The ERP's "Confirm SMV": SMV totals, pitch time, targets, TML and AML. */
+function confirmSmv(master, parts, manual) {
+  const ops = parts.flatMap((p) => p.operations);
+  const total = sum(ops, "smv").toFixed(2);
+  const manualSmv = sum(ops.filter((o) => manual.has(Number(o.mc_id))), "smv").toFixed(2);
+  const m = {
+    ...master,
+    total_smv: total,
+    manual_smv: manualSmv,
+    machine_smv: (num(total) - num(manualSmv)).toFixed(2),
+  };
+  const manpower = num(m.total_manpower);
+  const hours = num(m.planed_working_hour);
+  const eff = num(m.efficiency) / 100;
+  m.pitch_time = num(total) > 0 && manpower > 0 ? (num(total) / manpower).toFixed(3) : 0;
+
+  if (!(num(total) > 0 && manpower > 0 && hours > 0)) {
+    m.target_hndrd_eff_ten_hrs = 0;
+    m.target_given_eff_ten_hrs = 0;
+    m.target_given_eff_one_hrs = 0;
+    return [m, parts];
+  }
+  m.target_hndrd_eff_ten_hrs = Math.round((manpower * 60 * hours) / num(total));
+  m.target_given_eff_ten_hrs = eff > 0 ? Math.round(m.target_hndrd_eff_ten_hrs * eff) : 0;
+  m.target_given_eff_one_hrs =
+    m.target_given_eff_ten_hrs > 0 ? Math.round(m.target_given_eff_ten_hrs / hours) : 0;
+
+  const pitch = num(m.pitch_time);
+  const perHour = m.target_given_eff_one_hrs;
+  const next = parts.map((p) => ({
+    ...p,
+    operations: p.operations.map((o) => ({
+      ...o,
+      tml: num(o.smv) > 0 && pitch > 0 ? (num(o.smv) / pitch).toFixed(3) : "",
+      aml: num(o.smv) > 0 && perHour > 0 ? ((num(o.smv) * perHour) / 60).toFixed(2) : "",
+    })),
+  }));
+  return [m, next];
+}
+
+/** Helpers = whole HP of all rows; operators = manpower − helpers. */
+function withHeads(master, parts) {
+  const helpers = parseInt(sum(parts.flatMap((p) => p.operations), "hp"), 10) || 0;
+  return {
+    ...master,
+    no_of_helper: helpers,
+    no_of_operator: num(master.total_manpower) - helpers,
+  };
+}
+
+export default function OperationBulletin({ obmId, onSaved }) {
+  const token = useAuthStore((s) => s.accessToken);
+  const readOnly = useAuthStore((s) => s.displayOnly);
+  const qc = useQueryClient();
+
+  const bulletinQ = useQuery({
+    queryKey: ["lp-bulletin", String(obmId)],
+    queryFn: () => api.get(`/line-planner/erp/bulletin/${obmId}/`).then((r) => r.data),
+    enabled: !!token && !!obmId,
+  });
+  const attrsQ = useQuery({
+    queryKey: ["lp-bulletin-attributes"],
+    queryFn: () => api.get("/line-planner/erp/bulletin-attributes/").then((r) => r.data),
+    enabled: !!token && !!obmId,
+    staleTime: 10 * 60 * 1000,
+  });
+  const attrs = attrsQ.data || {};
+  const manual = useMemo(() => new Set(attrs.manual_mc_ids || [59, 60]), [attrs.manual_mc_ids]);
+
+  const [master, setMaster] = useState(null);
+  const [parts, setParts] = useState([]);
+  const [removedIds, setRemovedIds] = useState([]);
+  const [dirty, setDirty] = useState(false);
+  const [open, setOpen] = useState(true);
+  const [fullscreen, setFullscreen] = useState(false);
+  const [collapsed, setCollapsed] = useState({});
+  const [filter, setFilter] = useState(EMPTY_FILTER);
+  const [partPick, setPartPick] = useState("");
+  const [picker, setPicker] = useState(null); // part index whose operations are being picked
+  const [confirm, setConfirm] = useState(null); // {title, text, run}
+  const tableRef = useRef(null);
+
+  // (re)load the editable copy whenever the stored bulletin arrives
+  useEffect(() => {
+    const d = bulletinQ.data;
+    if (!d) return;
+    setMaster({ ...d.master });
+    setParts(
+      d.parts.map((p) => ({
+        ...p,
+        operations: p.operations.map((o) => ({ ...o, _key: `c${o.id}` })),
+      }))
+    );
+    setRemovedIds([]);
+    setDirty(false);
+    setCollapsed({});
+    setFilter(EMPTY_FILTER);
+    setPicker(null);
+  }, [bulletinQ.data]);
+
+  useEffect(() => {
+    if (!fullscreen) return undefined;
+    const onKey = (e) => e.key === "Escape" && setFullscreen(false);
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [fullscreen]);
+
+  const saveMutation = useMutation({
+    mutationFn: () => {
+      const all = parts.flatMap((p) => p.operations);
+      return api
+        .put(`/line-planner/erp/bulletin/${obmId}/`, {
+          master: {
+            ...master,
+            total_aml: sum(all, "aml").toFixed(2),
+            total_op: sum(all, "op").toFixed(2),
+            total_hp: sum(all, "hp").toFixed(2),
+          },
+          parts: parts.map((p) => ({ part_id: p.part_id, operations: p.operations })),
+          removed_ids: removedIds,
+        })
+        .then((r) => r.data);
+    },
+    onSuccess: (data) => {
+      qc.setQueryData(["lp-bulletin", String(obmId)], data);
+      qc.invalidateQueries({ queryKey: ["lp-erp-styles"] });
+      toast.success("Operation bulletin updated");
+      onSaved?.(data.master);
+    },
+    onError: (err) => {
+      if (err?.response?.status === 403) return; // api.js already explained it
+      toast.error(err?.response?.data?.detail || "Update failed");
+    },
+  });
+
+  // ---------------------------------------------------------- state helpers
+  /** Apply an edit. recalc = run Confirm SMV (as the ERP does by itself when
+   *  SMV, manpower, hours, efficiency or the operation list change). */
+  function apply(nextMaster, nextParts, { recalc = false, heads = recalc } = {}) {
+    let m = nextMaster;
+    let p = withSerial(nextParts);
+    if (recalc && p.some((x) => x.operations.length)) [m, p] = confirmSmv(m, p, manual);
+    // operator / helper head-counts move only with manpower, HP or the row list,
+    // so a remark or layout edit leaves the stored figures alone
+    setMaster(heads ? withHeads(m, p) : m);
+    setParts(p);
+    setDirty(true);
+  }
+
+  const setField = (key, recalc) => (e) =>
+    apply({ ...master, [key]: e.target.value }, parts, { recalc, heads: key === "total_manpower" });
+
+  function setOp(pi, key, opKey, value) {
+    apply(
+      master,
+      parts.map((p, i) =>
+        i !== pi
+          ? p
+          : { ...p, operations: p.operations.map((o) => (o._key === key ? { ...o, [opKey]: value } : o)) }
+      ),
+      { heads: opKey === "hp" }
+    );
+  }
+
+  function dropIds(ops) {
+    const ids = ops.map((o) => o.id).filter(Boolean);
+    if (ids.length) setRemovedIds((r) => [...r, ...ids]);
+  }
+
+  function removeOperation(pi, op) {
+    setConfirm({
+      title: "Remove operation?",
+      text: `${op.operation_name || "This operation"} will be removed from the ERP operation bulletin when you press Update.`,
+      run: () => {
+        dropIds([op]);
+        apply(
+          master,
+          parts.map((p, i) =>
+            i !== pi ? p : { ...p, operations: p.operations.filter((o) => o._key !== op._key) }
+          ),
+          { recalc: true }
+        );
+      },
+    });
+  }
+
+  function removePart(pi) {
+    const part = parts[pi];
+    const n = part.operations.length;
+    setConfirm({
+      title: "Remove part?",
+      text: `${part.part_name || "This part"} and its ${n} operation${n === 1 ? "" : "s"} will be removed from the ERP operation bulletin when you press Update.`,
+      run: () => {
+        dropIds(part.operations);
+        apply(master, parts.filter((_, i) => i !== pi), { recalc: true });
+      },
+    });
+  }
+
+  function duplicateOperation(pi, op) {
+    const copy = { ...op, _key: newKey() };
+    delete copy.id;
+    apply(
+      master,
+      parts.map((p, i) => {
+        if (i !== pi) return p;
+        const at = p.operations.findIndex((o) => o._key === op._key);
+        const ops = p.operations.slice();
+        ops.splice(at + 1, 0, copy);
+        return { ...p, operations: ops };
+      }),
+      { recalc: true }
+    );
+  }
+
+  function addPart(partId) {
+    setPartPick("");
+    if (!partId) return;
+    if (parts.some((p) => String(p.part_id) === String(partId))) {
+      toast.error("This part already exists!");
+      return;
+    }
+    const def = (attrs.parts || []).find((p) => String(p.id) === String(partId));
+    if (!def) return;
+    const next = [...parts, { part_id: def.id, part_name: def.name, operations: [] }];
+    setParts(next);
+    setPicker(next.length - 1);
+  }
+
+  function addOperations(pi, picked) {
+    const fresh = picked.map((o) => ({
+      oc_id: o.oc_id,
+      part_id: parts[pi].part_id,
+      operation_id: o.operation_id,
+      operation_name: o.operation_name,
+      mc_id: o.mc_id,
+      machine_name: o.machine_name,
+      smv: num(o.smv).toFixed(2),
+      tgt_per_hr: num(o.tgt_per_hr).toFixed(2),
+      tml: "",
+      aml: "",
+      op: "",
+      hp: "",
+      layout_id: null,
+      pf_id: o.pf_id ?? null,
+      folder_id: o.folder_id ?? null,
+      guide_id: o.guide_id ?? null,
+      remarks: "",
+      _key: newKey(),
+    }));
+    apply(
+      master,
+      parts.map((p, i) => (i !== pi ? p : { ...p, operations: [...p.operations, ...fresh] })),
+      { recalc: true }
+    );
+    setPicker(null);
+  }
+
+  // ---------------------------------------------------------- derived views
+  const allOps = useMemo(() => parts.flatMap((p) => p.operations), [parts]);
+  const machineList = useMemo(() => {
+    const seen = new Map();
+    allOps.forEach((o) => seen.has(o.mc_id) || seen.set(o.mc_id, o.machine_name));
+    return [...seen].map(([id, name]) => ({ id, name }));
+  }, [allOps]);
+
+  const hasFilter = Object.values(filter).some(Boolean);
+  const visibleParts = useMemo(() => {
+    const q = filter.operation_name.trim().toLowerCase();
+    return parts
+      .map((p, index) => ({
+        ...p,
+        index,
+        operations: !hasFilter
+          ? p.operations
+          : p.operations.filter(
+              (o) =>
+                (!q || String(o.operation_name || "").toLowerCase().includes(q)) &&
+                (!filter.mc_id || String(o.mc_id) === filter.mc_id) &&
+                (!filter.pf_id || String(o.pf_id) === filter.pf_id) &&
+                (!filter.folder_id || String(o.folder_id) === filter.folder_id) &&
+                (!filter.guide_id || String(o.guide_id) === filter.guide_id)
+            ),
+      }))
+      .filter((p) => !hasFilter || p.operations.length > 0);
+  }, [parts, filter, hasFilter]);
+  const visibleOps = visibleParts.flatMap((p) => p.operations);
+
+  const machineSummary = useMemo(() => {
+    const group = (ops, key) => {
+      const by = new Map();
+      ops.forEach((o) => {
+        const g = by.get(o.mc_id) || { mc_id: Number(o.mc_id), name: o.machine_name, total: 0 };
+        g.total += num(o[key]);
+        by.set(o.mc_id, g);
+      });
+      return [...by.values()]
+        .map((g) => ({ ...g, total: Math.round(g.total) }))
+        .sort((a, b) => a.mc_id - b.mc_id);
+    };
+    const op = group(allOps.filter((o) => !manual.has(Number(o.mc_id))), "op");
+    const hp = group(allOps.filter((o) => manual.has(Number(o.mc_id))), "hp");
+    const cols = [[], [], []];
+    [...op, ...hp].forEach((item, i) => cols[i % 3].push(item));
+    return {
+      cols,
+      rows: Math.max(...cols.map((c) => c.length)),
+      opTotal: op.reduce((t, g) => t + g.total, 0),
+      hpTotal: hp.reduce((t, g) => t + g.total, 0),
+    };
+  }, [allOps, manual]);
+
+  // Enter / ↓ / ↑ walk down and up a column, as in the ERP grid
+  function onNavKey(e, col, sl) {
+    const step = e.key === "Enter" || e.key === "ArrowDown" ? 1 : e.key === "ArrowUp" ? -1 : 0;
+    if (!step) return;
+    e.preventDefault();
+    tableRef.current?.querySelector(`[data-nav="${col}-${sl + step}"]`)?.focus();
+  }
+
+  if (!obmId) return null;
+
+  const headerBar = (
+    <div className="flex flex-col gap-2 bg-gradient-to-r from-teal-600 to-cyan-600 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
+      <button
+        type="button"
+        onClick={() => setOpen((o) => !o)}
+        className="flex items-center gap-2 text-left text-base font-bold tracking-wide text-white"
+        title={open ? "Collapse" : "Expand"}
+      >
+        <ChevronDown className={`h-4 w-4 transition-transform ${open ? "" : "-rotate-90"}`} />
+        <ClipboardList className="h-5 w-5" /> Operation Bulletin
+      </button>
+      <div className="flex flex-wrap items-center gap-2 text-xs text-cyan-50">
+        {master ? (
+          <span>
+            {master.style_name} · {master.hr_line_name} · {allOps.length} operations
+          </span>
+        ) : null}
+        {dirty ? (
+          <span className="rounded bg-amber-300 px-2 py-0.5 font-semibold text-amber-900">Unsaved changes</span>
+        ) : null}
+        {!readOnly ? (
+          <button
+            type="button"
+            disabled={!dirty || saveMutation.isPending || !allOps.length}
+            onClick={() => saveMutation.mutate()}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-white px-3 py-1.5 text-sm font-semibold text-teal-700 shadow hover:bg-teal-50 disabled:opacity-60"
+            title="Save to the ERP operation breakdown"
+          >
+            <Save className="h-4 w-4" /> {saveMutation.isPending ? "Updating…" : "Update"}
+          </button>
+        ) : null}
+      </div>
+    </div>
+  );
+
+  if (bulletinQ.isLoading || !master) {
+    return (
+      <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-card">
+        {headerBar}
+        <div className="px-4 py-8 text-center text-sm text-slate-500">
+          {bulletinQ.isError ? "Could not load the operation bulletin." : "Loading operation bulletin…"}
+        </div>
+      </div>
+    );
+  }
+
+  const hrs = show(master.planed_working_hour);
+  const eff = show(master.efficiency);
+
+  return (
+    <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-card">
+      {headerBar}
+
+      {open ? (
+        <div className="space-y-3 p-3">
+          {/* master figures — same grid as the ERP form */}
+          <div className="grid grid-cols-1 gap-x-4 gap-y-1.5 md:grid-cols-3">
+            <Info label="Unit" value={master.unit_name} />
+            <Info label="Buyer" value={master.buyer_name} />
+            <Info label="Style" value={master.style_name} />
+
+            <Cell label="Order Qty" value={master.order_qty} onChange={setField("order_qty")} disabled={readOnly} />
+            <Info label="Line No" value={master.line_name} />
+            <Cell label="Planed Working Hr" value={master.planed_working_hour} onChange={setField("planed_working_hour", true)} disabled={readOnly} />
+
+            <Cell label="Efficiency %" value={master.efficiency} onChange={setField("efficiency", true)} disabled={readOnly} />
+            <Cell label="No Of Operator (Planed)" value={master.no_of_operator} readOnly />
+            <Cell label="Machine SMV" value={master.machine_smv} readOnly />
+
+            <Cell label={`Target 100% Efficiency (${hrs} Hrs)`} value={master.target_hndrd_eff_ten_hrs} readOnly />
+            <Cell label="No Of Helper (Planed)" value={master.no_of_helper} readOnly />
+            <Cell label="Manual SMV" value={master.manual_smv} readOnly />
+
+            <Cell label={`Target ${eff}% Efficiency (${hrs} Hrs)`} value={master.target_given_eff_ten_hrs} readOnly />
+            <Cell label="Total Manpower" value={master.total_manpower} onChange={setField("total_manpower", true)} disabled={readOnly} />
+            <Cell label="Total SMV" value={master.total_smv} readOnly />
+
+            <Cell label={`Target ${eff}% Efficiency (01 Hrs)`} value={master.target_given_eff_one_hrs} readOnly />
+            <Cell label="Plan Target" value={master.planed_target} onChange={setField("planed_target")} disabled={readOnly} />
+            <Cell label="Pitch Time" value={master.pitch_time} readOnly />
+          </div>
+
+          <div className={fullscreen ? "fixed inset-0 z-50 flex flex-col gap-2 bg-white p-3" : "space-y-2"}>
+            {/* part picker + actions */}
+            <div className="flex flex-wrap items-center gap-2">
+              {!readOnly ? (
+                <select
+                  value={partPick}
+                  onChange={(e) => addPart(e.target.value)}
+                  className="w-56 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-sm text-slate-700 focus:border-teal-400 focus:outline-none"
+                >
+                  <option value="">Select Part Name</option>
+                  {(attrs.parts || []).map((p) => (
+                    <option key={p.id} value={p.id}>{p.name}</option>
+                  ))}
+                </select>
+              ) : null}
+              <div className="ml-auto flex items-center gap-2">
+                {!readOnly ? (
+                  <button
+                    type="button"
+                    onClick={() => apply(master, parts, { recalc: true, heads: false })}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-teal-600 px-3 py-1.5 text-sm font-semibold text-white hover:bg-teal-700"
+                  >
+                    <CheckCircle2 className="h-4 w-4" /> Confirm SMV
+                  </button>
+                ) : null}
+                <button
+                  type="button"
+                  onClick={() => setFullscreen((f) => !f)}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-teal-600 px-3 py-1.5 text-sm font-semibold text-teal-700 hover:bg-teal-50"
+                >
+                  {fullscreen ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}
+                  {fullscreen ? "Exit full screen" : "Full screen"}
+                </button>
+              </div>
+            </div>
+
+            {/* operations table */}
+            <div
+              ref={tableRef}
+              className={`overflow-auto rounded-xl border border-slate-200 ${fullscreen ? "min-h-0 flex-1" : "max-h-[500px]"}`}
+            >
+              <table className="w-full border-separate border-spacing-0 text-[13px]">
+                <thead className="sticky top-0 z-20">
+                  <tr className="bg-teal-600 text-center text-white">
+                    {COLUMNS.map((c) => (
+                      <th key={c} className={`whitespace-nowrap px-2 py-2 font-semibold ${c === "Operation" ? "text-left" : ""}`}>{c}</th>
+                    ))}
+                    <th className="sticky right-0 bg-teal-600 px-2 py-2 font-semibold">Actions</th>
+                  </tr>
+                  <tr className="bg-white">
+                    <td className={filterTd} />
+                    <td className={filterTd}>
+                      <div className="relative">
+                        <Search className="pointer-events-none absolute left-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+                        <input
+                          type="text"
+                          value={filter.operation_name}
+                          onChange={(e) => setFilter((f) => ({ ...f, operation_name: e.target.value }))}
+                          placeholder="Search Operation..."
+                          className="w-full min-w-[170px] rounded-md border border-slate-200 py-1 pl-7 pr-2 text-xs focus:border-teal-400 focus:outline-none"
+                        />
+                      </div>
+                    </td>
+                    <td className={filterTd}>
+                      <FilterSelect value={filter.mc_id} options={machineList} onChange={(v) => setFilter((f) => ({ ...f, mc_id: v }))} />
+                    </td>
+                    <td className={filterTd} colSpan={7} />
+                    <td className={filterTd}>
+                      <FilterSelect value={filter.pf_id} options={attrs.pressure_foots} onChange={(v) => setFilter((f) => ({ ...f, pf_id: v }))} />
+                    </td>
+                    <td className={filterTd}>
+                      <FilterSelect value={filter.folder_id} options={attrs.folders} onChange={(v) => setFilter((f) => ({ ...f, folder_id: v }))} />
+                    </td>
+                    <td className={filterTd}>
+                      <FilterSelect value={filter.guide_id} options={attrs.guides} onChange={(v) => setFilter((f) => ({ ...f, guide_id: v }))} />
+                    </td>
+                    <td className={filterTd} />
+                    <td className={`${filterTd} sticky right-0 bg-white text-center`}>
+                      <button
+                        type="button"
+                        title="Reset Filter"
+                        onClick={() => setFilter(EMPTY_FILTER)}
+                        className="rounded-md border border-teal-500 p-1.5 text-teal-600 hover:bg-teal-50"
+                      >
+                        <RefreshCw className="h-3.5 w-3.5" />
+                      </button>
+                    </td>
+                  </tr>
+                </thead>
+                <tbody>
+                  {visibleParts.length === 0 ? (
+                    <tr>
+                      <td colSpan={15} className="px-3 py-8 text-center text-sm text-slate-400">
+                        {hasFilter ? "No operation matches the filter." : "No operations yet — select a part name to add operations."}
+                      </td>
+                    </tr>
+                  ) : null}
+                  {visibleParts.map((part) => (
+                    <PartRows
+                      key={part.part_id}
+                      part={part}
+                      collapsed={!!collapsed[part.part_id]}
+                      onToggle={() => setCollapsed((c) => ({ ...c, [part.part_id]: !c[part.part_id] }))}
+                      readOnly={readOnly}
+                      attrs={attrs}
+                      onPick={() => setPicker(part.index)}
+                      onRemovePart={() => removePart(part.index)}
+                      onSetOp={(key, k, v) => setOp(part.index, key, k, v)}
+                      onDuplicate={(op) => duplicateOperation(part.index, op)}
+                      onRemove={(op) => removeOperation(part.index, op)}
+                      onNavKey={onNavKey}
+                    />
+                  ))}
+                </tbody>
+                {visibleOps.length ? (
+                  <tfoot className="sticky bottom-0 z-10">
+                    <tr className="bg-slate-100 font-bold text-slate-800">
+                      <td colSpan={3} className="border-t border-slate-300 px-2 py-1.5">Total</td>
+                      <td className={totalTd}>{sum(visibleOps, "smv").toFixed(2)}</td>
+                      <td className={totalTd} />
+                      <td className={totalTd}>{sum(visibleOps, "tml").toFixed(2)}</td>
+                      <td className={totalTd}>{sum(visibleOps, "aml").toFixed(2)}</td>
+                      <td className={totalTd}>{sum(visibleOps, "op").toFixed(2)}</td>
+                      <td className={totalTd}>{sum(visibleOps, "hp").toFixed(2)}</td>
+                      <td colSpan={6} className="border-t border-slate-300" />
+                    </tr>
+                  </tfoot>
+                ) : null}
+              </table>
+            </div>
+          </div>
+
+          {/* machine requirement */}
+          {machineSummary.rows > 0 ? (
+            <table className="border-collapse text-xs">
+              <thead>
+                <tr>
+                  <th colSpan={6} className="border border-slate-300 bg-slate-50 px-3 py-1.5 text-center font-bold">
+                    MACHINE REQUIREMENT
+                  </th>
+                </tr>
+              </thead>
+              <tbody>
+                {Array.from({ length: machineSummary.rows }, (_, r) => (
+                  <tr key={r}>
+                    {machineSummary.cols.map((col, c) => [
+                      <td key={`n${c}`} className="border border-slate-300 px-3 py-1">{col[r]?.name || ""}</td>,
+                      <td key={`t${c}`} className="border border-slate-300 px-3 py-1 text-center tabular-nums">{col[r]?.total ?? ""}</td>,
+                    ])}
+                  </tr>
+                ))}
+              </tbody>
+              <tfoot>
+                <tr className="font-bold">
+                  <td colSpan={2} className="border border-slate-300 px-3 py-1 text-center">Total Op/Hp</td>
+                  <td className="border border-slate-300 px-3 py-1 text-center tabular-nums">{machineSummary.opTotal}</td>
+                  <td className="border border-slate-300 px-3 py-1 text-center tabular-nums">{machineSummary.hpTotal}</td>
+                  <td colSpan={2} className="border border-slate-300 px-3 py-1 text-center tabular-nums">
+                    {machineSummary.opTotal + machineSummary.hpTotal}
+                  </td>
+                </tr>
+              </tfoot>
+            </table>
+          ) : null}
+        </div>
+      ) : null}
+
+      {picker !== null && parts[picker] ? (
+        <OperationPicker
+          obmId={obmId}
+          part={parts[picker]}
+          onClose={() => setPicker(null)}
+          onConfirm={(picked) => addOperations(picker, picked)}
+        />
+      ) : null}
+
+      {confirm ? (
+        <div className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-900/40 p-4" onClick={() => setConfirm(null)}>
+          <div className="w-full max-w-sm rounded-2xl bg-white p-5 text-center shadow-xl" onClick={(e) => e.stopPropagation()} role="dialog" aria-modal="true">
+            <div className="mx-auto mb-2 flex h-10 w-10 items-center justify-center rounded-full bg-rose-100 text-rose-600">
+              <Trash2 className="h-5 w-5" />
+            </div>
+            <div className="text-base font-semibold text-slate-900">{confirm.title}</div>
+            <div className="mt-1 text-sm text-slate-600">{confirm.text}</div>
+            <div className="mt-4 flex justify-center gap-2">
+              <button type="button" onClick={() => setConfirm(null)} className="rounded-lg border border-slate-300 px-4 py-1.5 text-sm font-semibold text-slate-700 hover:bg-slate-50">
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const run = confirm.run;
+                  setConfirm(null);
+                  run();
+                }}
+                className="rounded-lg bg-rose-600 px-4 py-1.5 text-sm font-semibold text-white hover:bg-rose-700"
+              >
+                Yes, Remove
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+const EMPTY_FILTER = { operation_name: "", mc_id: "", pf_id: "", folder_id: "", guide_id: "" };
+const COLUMNS = [
+  "#", "Operation", "MC", "S.M.V", "TGT./HR.", "TML", "AML", "OP", "HP",
+  "Layout ID", "Pressure Foots", "Folder", "Attachment & Gauge", "Remarks",
+];
+const filterTd = "border-b border-slate-200 px-1.5 py-1.5";
+const totalTd = "border-t border-slate-300 px-2 py-1.5 text-center tabular-nums";
+const td = "border-b border-slate-100 px-1.5 py-1";
+const numInput =
+  "w-[72px] rounded-md border border-slate-200 px-1.5 py-1 text-center text-[13px] tabular-nums focus:border-teal-400 focus:outline-none disabled:bg-slate-50";
+const roInput = `${numInput} bg-slate-100 text-slate-600`;
+const rowSelect =
+  "w-full min-w-[120px] rounded-md border border-slate-200 bg-white px-1.5 py-1 text-[13px] text-slate-700 focus:border-teal-400 focus:outline-none disabled:bg-slate-50";
+
+function PartRows({
+  part, collapsed, onToggle, readOnly, attrs,
+  onPick, onRemovePart, onSetOp, onDuplicate, onRemove, onNavKey,
+}) {
+  return (
+    <>
+      <tr className="bg-teal-50">
+        <td colSpan={15} className="border-b border-teal-100 px-2 py-1.5">
+          <div className="flex flex-wrap items-center gap-2">
+            <button type="button" onClick={onToggle} title={collapsed ? "Expand" : "Collapse"} className="text-teal-700">
+              <ChevronDown className={`h-4 w-4 transition-transform ${collapsed ? "-rotate-90" : ""}`} />
+            </button>
+            <FolderOpen className="h-4 w-4 text-teal-600" />
+            <span className="text-sm font-bold uppercase tracking-wide text-teal-800">{part.part_name}</span>
+            <span className="flex h-5 min-w-5 items-center justify-center rounded-full bg-teal-600 px-1.5 text-[11px] font-bold text-white">
+              {part.operations.length}
+            </span>
+            {!readOnly ? (
+              <>
+                <button type="button" onClick={onPick} title="Pick operations" className="inline-flex items-center gap-1 rounded-md border border-teal-500 bg-white px-2.5 py-1 text-xs font-semibold text-teal-700 hover:bg-teal-50">
+                  <ListPlus className="h-3.5 w-3.5" /> Add Operations
+                </button>
+                <button type="button" onClick={onRemovePart} className="inline-flex items-center gap-1 rounded-md border border-rose-300 bg-white px-2.5 py-1 text-xs font-semibold text-rose-600 hover:bg-rose-50">
+                  <Trash2 className="h-3.5 w-3.5" /> Remove Part
+                </button>
+              </>
+            ) : null}
+          </div>
+        </td>
+      </tr>
+      {collapsed
+        ? null
+        : part.operations.map((op) => {
+            const edit = (k) => (e) => onSetOp(op._key, k, e.target.value);
+            const nav = (col) => ({
+              "data-nav": `${col}-${op.sl}`,
+              onKeyDown: (e) => onNavKey(e, col, op.sl),
+            });
+            return (
+              <tr key={op._key} className="hover:bg-slate-50">
+                <td className={`${td} text-center text-slate-500`}>{op.sl}</td>
+                <td className={`${td} whitespace-nowrap text-slate-800`}>
+                  {op.operation_name}
+                  {!op.id ? <span className="ml-1.5 rounded bg-emerald-100 px-1 text-[10px] font-semibold text-emerald-700">new</span> : null}
+                </td>
+                <td className={`${td} whitespace-nowrap text-slate-700`}>{op.machine_name}</td>
+                <td className={td}><input type="text" readOnly value={show(op.smv)} className={roInput} {...nav("smv")} /></td>
+                <td className={td}><input type="text" readOnly value={show(op.tgt_per_hr)} className={roInput} {...nav("tgt")} /></td>
+                <td className={td}><input type="text" readOnly value={show(op.tml)} className={roInput} {...nav("tml")} /></td>
+                <td className={td}><input type="text" inputMode="decimal" disabled={readOnly} value={show(op.aml)} onChange={edit("aml")} className={numInput} {...nav("aml")} /></td>
+                <td className={td}><input type="text" inputMode="decimal" disabled={readOnly} value={show(op.op)} onChange={edit("op")} className={numInput} {...nav("op")} /></td>
+                <td className={td}><input type="text" inputMode="decimal" disabled={readOnly} value={show(op.hp)} onChange={edit("hp")} className={numInput} {...nav("hp")} /></td>
+                <td className={td}>
+                  <select disabled={readOnly} value={show(op.layout_id)} onChange={edit("layout_id")} className={`${rowSelect} !min-w-[92px]`}>
+                    <option value="">Layout ID</option>
+                    {(attrs.layout_ids || []).map((n) => <option key={n} value={n}>{n}</option>)}
+                  </select>
+                </td>
+                <td className={td}><RowSelect disabled={readOnly} value={op.pf_id} options={attrs.pressure_foots} placeholder="Choose Pressure Foot ..." onChange={edit("pf_id")} /></td>
+                <td className={td}><RowSelect disabled={readOnly} value={op.folder_id} options={attrs.folders} placeholder="Choose Folder ..." onChange={edit("folder_id")} /></td>
+                <td className={td}><RowSelect disabled={readOnly} value={op.guide_id} options={attrs.guides} placeholder="Choose Guide ..." onChange={edit("guide_id")} /></td>
+                <td className={td}>
+                  <input type="text" disabled={readOnly} value={show(op.remarks)} onChange={edit("remarks")} maxLength={191} className="w-[110px] rounded-md border border-slate-200 px-1.5 py-1 text-[13px] focus:border-teal-400 focus:outline-none disabled:bg-slate-50" {...nav("remarks")} />
+                </td>
+                <td className={`${td} sticky right-0 whitespace-nowrap bg-white text-center`}>
+                  {!readOnly ? (
+                    <>
+                      <button type="button" title="Duplicate row" onClick={() => onDuplicate(op)} className="mr-1 rounded-md border border-sky-200 p-1.5 text-sky-600 hover:bg-sky-50">
+                        <Copy className="h-3.5 w-3.5" />
+                      </button>
+                      <button type="button" title="Remove" onClick={() => onRemove(op)} className="rounded-md border border-rose-200 p-1.5 text-rose-600 hover:bg-rose-50">
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </>
+                  ) : null}
+                </td>
+              </tr>
+            );
+          })}
+    </>
+  );
+}
+
+function RowSelect({ value, options, placeholder, onChange, disabled }) {
+  return (
+    <select disabled={disabled} value={show(value)} onChange={onChange} className={rowSelect}>
+      <option value="">{placeholder}</option>
+      {(options || []).map((o) => <option key={o.id} value={o.id}>{o.name}</option>)}
+    </select>
+  );
+}
+
+function FilterSelect({ value, options, onChange }) {
+  return (
+    <select value={value} onChange={(e) => onChange(e.target.value)} className="w-full min-w-[100px] rounded-md border border-slate-200 bg-white px-1.5 py-1 text-xs text-slate-600 focus:border-teal-400 focus:outline-none">
+      <option value="">Select</option>
+      {(options || []).map((o) => <option key={o.id} value={o.id}>{o.name}</option>)}
+    </select>
+  );
+}
+
+function Info({ label, value }) {
+  return (
+    <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1.3fr)] items-center gap-2">
+      <span className="text-[13px] font-semibold text-slate-700">{label}</span>
+      <span className="truncate rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-sm text-slate-700" title={value || ""}>
+        {value || "—"}
+      </span>
+    </div>
+  );
+}
+
+function Cell({ label, value, onChange, readOnly, disabled }) {
+  return (
+    <label className="grid grid-cols-[minmax(0,1fr)_minmax(0,1.3fr)] items-center gap-2">
+      <span className="text-[13px] font-semibold text-slate-700">{label}</span>
+      <input
+        type="text"
+        inputMode="decimal"
+        value={show(value)}
+        onChange={onChange}
+        readOnly={readOnly}
+        disabled={disabled}
+        className={`w-full rounded-lg border border-slate-200 px-3 py-1.5 text-center text-sm tabular-nums focus:border-teal-400 focus:outline-none ${readOnly || disabled ? "bg-slate-100 text-slate-600" : "bg-white text-slate-900"}`}
+      />
+    </label>
+  );
+}
+
+/** "Add Operations": the unit's configured operations of one part. */
+function OperationPicker({ obmId, part, onClose, onConfirm }) {
+  const listQ = useQuery({
+    queryKey: ["lp-bulletin-part-ops", String(obmId), String(part.part_id)],
+    queryFn: () =>
+      api
+        .get(`/line-planner/erp/bulletin/${obmId}/part-operations/`, { params: { part_id: part.part_id } })
+        .then((r) => r.data),
+  });
+  const all = listQ.data || [];
+  const [search, setSearch] = useState({ operation: "", machine: "" });
+  const [checked, setChecked] = useState([]); // oc ids, in the order they will be added
+  const [dragFrom, setDragFrom] = useState(null);
+
+  const added = useMemo(() => new Set(part.operations.map((o) => o.oc_id).filter(Boolean)), [part]);
+  const visible = useMemo(() => {
+    const op = search.operation.trim().toLowerCase();
+    const mc = search.machine.trim().toLowerCase();
+    return all.filter(
+      (o) =>
+        (!op || String(o.operation_name || "").toLowerCase().includes(op)) &&
+        (!mc || String(o.machine_name || "").toLowerCase().includes(mc))
+    );
+  }, [all, search]);
+  const selectable = visible.filter((o) => !added.has(o.oc_id));
+  const allVisibleChecked = selectable.length > 0 && selectable.every((o) => checked.includes(o.oc_id));
+  const picked = checked.map((id) => all.find((o) => o.oc_id === id)).filter(Boolean);
+
+  const toggle = (o) => {
+    if (added.has(o.oc_id)) return;
+    setChecked((c) => (c.includes(o.oc_id) ? c.filter((x) => x !== o.oc_id) : [...c, o.oc_id]));
+  };
+  // tick / untick only what is visible now; keep what was ticked under another search
+  const toggleVisible = (on) => {
+    const ids = selectable.map((o) => o.oc_id);
+    setChecked((c) => (on ? [...c, ...ids.filter((id) => !c.includes(id))] : c.filter((id) => !ids.includes(id))));
+  };
+  const move = (from, to) => {
+    if (to < 0 || to >= checked.length || from === to) return;
+    setChecked((c) => {
+      const next = c.slice();
+      next.splice(to, 0, next.splice(from, 1)[0]);
+      return next;
+    });
+  };
+
+  return (
+    <div className="fixed inset-0 z-[60] flex flex-col bg-white">
+      <div className="flex items-center justify-between gap-3 border-b border-slate-200 bg-teal-600 px-4 py-2.5 text-white">
+        <div className="flex items-center gap-2">
+          <button type="button" onClick={onClose} title="Back" className="rounded-md border border-white/60 p-1 hover:bg-white/10">
+            <ChevronLeft className="h-4 w-4" />
+          </button>
+          <h3 className="text-base font-semibold">{part.part_name} Operation List</h3>
+        </div>
+        <button
+          type="button"
+          onClick={() => (picked.length ? onConfirm(picked) : toast.error("Please select at least one operation!"))}
+          className="inline-flex items-center gap-1.5 rounded-lg bg-white px-3 py-1.5 text-sm font-semibold text-teal-700 hover:bg-teal-50"
+        >
+          <CheckCircle2 className="h-4 w-4" /> Confirm{picked.length ? ` (${picked.length} new)` : ""}
+        </button>
+      </div>
+
+      <div className="flex min-h-0 flex-1 flex-col lg:flex-row">
+        <div className="min-h-0 flex-1 overflow-auto">
+          <table className="w-full border-separate border-spacing-0 text-[13px]">
+            <thead className="sticky top-0 z-10">
+              <tr className="bg-slate-100 text-center text-slate-700">
+                <th className="w-10 border-b border-slate-200 px-2 py-2">
+                  <input type="checkbox" checked={allVisibleChecked} onChange={(e) => toggleVisible(e.target.checked)} />
+                </th>
+                <th className="w-12 border-b border-slate-200 px-2 py-2">Sl.</th>
+                <th className="border-b border-slate-200 px-2 py-2 text-left">Operation</th>
+                <th className="border-b border-slate-200 px-2 py-2">MC</th>
+                <th className="border-b border-slate-200 px-2 py-2">S.M.V</th>
+                <th className="border-b border-slate-200 px-2 py-2">TGT./HR.</th>
+                <th className="border-b border-slate-200 px-2 py-2">Pressure Foots</th>
+                <th className="border-b border-slate-200 px-2 py-2">Folder</th>
+                <th className="border-b border-slate-200 px-2 py-2">Attachment &amp; Gauge</th>
+              </tr>
+              <tr className="bg-white">
+                <th className="border-b border-slate-200" />
+                <th className="border-b border-slate-200" />
+                <th className="border-b border-slate-200 px-2 py-1.5">
+                  <input type="text" autoComplete="off" value={search.operation} onChange={(e) => setSearch((s) => ({ ...s, operation: e.target.value }))} placeholder="Search operation..." className="w-full rounded-md border border-slate-200 px-2 py-1 text-xs font-normal focus:border-teal-400 focus:outline-none" />
+                </th>
+                <th className="border-b border-slate-200 px-2 py-1.5">
+                  <input type="text" autoComplete="off" value={search.machine} onChange={(e) => setSearch((s) => ({ ...s, machine: e.target.value }))} placeholder="Search M/C..." className="w-full rounded-md border border-slate-200 px-2 py-1 text-xs font-normal focus:border-teal-400 focus:outline-none" />
+                </th>
+                <th className="border-b border-slate-200" colSpan={5} />
+              </tr>
+            </thead>
+            <tbody>
+              {listQ.isLoading ? (
+                <tr><td colSpan={9} className="px-3 py-8 text-center text-slate-400">Loading…</td></tr>
+              ) : visible.length === 0 ? (
+                <tr><td colSpan={9} className="px-3 py-8 text-center font-semibold text-rose-600">No Records Found</td></tr>
+              ) : (
+                visible.map((o, i) => {
+                  const isAdded = added.has(o.oc_id);
+                  const isChecked = checked.includes(o.oc_id);
+                  return (
+                    <tr
+                      key={o.oc_id}
+                      onClick={() => toggle(o)}
+                      className={`cursor-pointer ${isAdded ? "bg-slate-50 text-slate-400" : isChecked ? "bg-teal-50" : "hover:bg-slate-50"}`}
+                    >
+                      <td className={`${td} text-center`} onClick={(e) => e.stopPropagation()}>
+                        <input type="checkbox" disabled={isAdded} checked={isAdded || isChecked} onChange={() => toggle(o)} />
+                      </td>
+                      <td className={`${td} text-center`}>{i + 1}</td>
+                      <td className={`${td} whitespace-nowrap`}>
+                        {o.operation_name}
+                        {isAdded ? <span className="ml-1.5 rounded bg-slate-200 px-1 text-[10px] font-semibold text-slate-600">Added</span> : null}
+                      </td>
+                      <td className={`${td} whitespace-nowrap text-center`}>{o.machine_name}</td>
+                      <td className={`${td} text-center tabular-nums`}>{num(o.smv).toFixed(2)}</td>
+                      <td className={`${td} text-center tabular-nums`}>{num(o.tgt_per_hr).toFixed(2)}</td>
+                      <td className={`${td} whitespace-nowrap text-center`}>{o.pf_name}</td>
+                      <td className={`${td} whitespace-nowrap text-center`}>{o.folder_name}</td>
+                      <td className={`${td} whitespace-nowrap text-center`}>{o.guide_name}</td>
+                    </tr>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
+        </div>
+
+        <aside className="flex max-h-[40vh] w-full flex-col border-t border-slate-200 bg-slate-50 lg:max-h-none lg:w-80 lg:border-l lg:border-t-0">
+          <div className="flex items-center justify-between border-b border-slate-200 px-3 py-2 text-sm font-semibold text-slate-700">
+            <span>Selected ({part.operations.length + picked.length})</span>
+            <button type="button" disabled={!picked.length} onClick={() => setChecked([])} className="rounded-md border border-rose-300 px-2 py-0.5 text-xs font-semibold text-rose-600 hover:bg-rose-50 disabled:opacity-50">
+              Clear
+            </button>
+          </div>
+          <ol className="min-h-0 flex-1 overflow-auto">
+            {part.operations.map((o, i) => (
+              <li key={o._key} className="flex items-center gap-2 border-b border-slate-200 px-3 py-1.5 text-xs text-slate-500">
+                <span className="w-5 text-right tabular-nums">{i + 1}</span>
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate">{o.operation_name}</span>
+                  <small className="block text-slate-400">{o.machine_name} · {show(o.smv)}</small>
+                </span>
+                <span className="rounded bg-slate-200 px-1 text-[10px] font-semibold text-slate-600">Added</span>
+              </li>
+            ))}
+            {picked.map((o, i) => (
+              <li
+                key={o.oc_id}
+                draggable
+                onDragStart={() => setDragFrom(i)}
+                onDragOver={(e) => e.preventDefault()}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  if (dragFrom !== null) move(dragFrom, i);
+                  setDragFrom(null);
+                }}
+                onDragEnd={() => setDragFrom(null)}
+                className="flex items-center gap-2 border-b border-slate-200 bg-white px-3 py-1.5 text-xs text-slate-700"
+              >
+                <GripVertical className="h-3.5 w-3.5 flex-shrink-0 cursor-grab text-slate-400" aria-label="Drag to reorder" />
+                <span className="w-5 text-right tabular-nums">{part.operations.length + i + 1}</span>
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate font-medium">{o.operation_name}</span>
+                  <small className="block text-slate-400">{o.machine_name} · {num(o.smv).toFixed(2)}</small>
+                </span>
+                <button type="button" title="Move up" disabled={i === 0} onClick={() => move(i, i - 1)} className="text-slate-500 disabled:opacity-30">
+                  <ArrowUp className="h-3.5 w-3.5" />
+                </button>
+                <button type="button" title="Move down" disabled={i === picked.length - 1} onClick={() => move(i, i + 1)} className="text-slate-500 disabled:opacity-30">
+                  <ArrowDown className="h-3.5 w-3.5" />
+                </button>
+                <button type="button" title="Remove" onClick={() => setChecked((c) => c.filter((x) => x !== o.oc_id))} className="text-rose-500">
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </li>
+            ))}
+            {part.operations.length + picked.length === 0 ? (
+              <li className="p-3 text-xs text-slate-400">Nothing selected yet.</li>
+            ) : null}
+          </ol>
+        </aside>
+      </div>
+    </div>
+  );
+}

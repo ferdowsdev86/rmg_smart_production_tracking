@@ -11,6 +11,7 @@ import {
 } from "lucide-react";
 
 import api from "../lib/api";
+import OperationBulletin from "../components/planner/OperationBulletin";
 import { useAuthStore } from "../store/useAuthStore";
 
 // one colour per machine type (badge)
@@ -224,8 +225,8 @@ export default function SewingLinePlanner() {
           <ListTree className="h-6 w-6 text-primary" /> Sewing Line Layout Planner
         </h1>
         <p className="text-sm text-slate-600">
-          Pick a style (live OB from <code>mbm_ie</code>) and generate a balanced line layout;
-          assign real machines from <code>line_layout</code>.
+          Pick a style (live OB from <code>mbm_ie</code>), review or edit its operation bulletin,
+          and generate a balanced line layout; assign real machines from <code>line_layout</code>.
         </p>
       </header>
 
@@ -288,6 +289,22 @@ export default function SewingLinePlanner() {
           </div>
         </div>
       </div>
+
+      {/* the style's ERP operation breakdown, editable, above the layout */}
+      {styleId ? (
+        <OperationBulletin
+          obmId={styleId}
+          onSaved={(m) => {
+            setForm((f) => ({
+              ...f,
+              manpower: m.total_manpower || "",
+              efficiency: m.efficiency ? Math.round(m.efficiency) : "",
+              working_hours: m.planed_working_hour || "",
+            }));
+            if (result) toast("Bulletin changed — generate the layout again to apply it.");
+          }}
+        />
+      ) : null}
 
       {result ? (
         <>

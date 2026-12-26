@@ -1,7 +1,9 @@
 """ERP-live endpoints for the Sewing Line Layout Planner.
 
 Styles + OB come from mbm_ie; machines from mbm_automation.line_layout. These
-are read-only against the live DB (no local tables needed).
+are read-only against the live DB (no local tables needed) — except the
+Operation Bulletin (``erp_bulletin``), which edits the ERP's operation
+breakdown itself.
 """
 
 from datetime import datetime
@@ -10,7 +12,7 @@ from django.utils import timezone
 from rest_framework.decorators import api_view
 from rest_framework.response import Response
 
-from line_planner import erp_data, layout_store
+from line_planner import erp_bulletin, erp_data, layout_store
 from line_planner.balancer import balance_line
 
 
@@ -330,3 +332,46 @@ def erp_available_machines_view(request):
     return Response(
         erp_data.available_machines(line_no, code, exclude=exclude, floor=_i(p.get("floor")))
     )
+
+
+# ---------------------------------------------------------------- operation bulletin
+
+@api_view(["GET", "PUT"])
+def erp_bulletin_view(request, obm_id: int):
+    """GET / PUT /api/line-planner/erp/bulletin/<obm_id>/
+
+    The ERP operation breakdown of one style + line: master figures and the
+    operations grouped by part. PUT body: {master:{…}, parts:[{part_id,
+    operations:[…]}], removed_ids:[…]} — saved to the ERP tables.
+    """
+    if request.method == "PUT":
+        try:
+            data = erp_bulletin.save(obm_id, request.data or {})
+        except erp_bulletin.BulletinError as e:
+            return Response({"detail": str(e)}, status=e.status)
+        return Response(data)
+    data = erp_bulletin.detail(obm_id)
+    if not data:
+        return Response({"detail": "Operation bulletin not found."}, status=404)
+    return Response(data)
+
+
+@api_view(["GET"])
+def erp_bulletin_attributes_view(request):
+    """GET /api/line-planner/erp/bulletin-attributes/ — parts, pressure foots,
+    folders, guides and layout ids for the bulletin's pick lists."""
+    return Response(erp_bulletin.attributes())
+
+
+@api_view(["GET"])
+def erp_bulletin_part_operations_view(request, obm_id: int):
+    """GET /api/line-planner/erp/bulletin/<obm_id>/part-operations/?part_id=
+
+    The configured operations of one part for the bulletin's own unit."""
+    m = erp_bulletin.master(obm_id)
+    if not m:
+        return Response({"detail": "Operation bulletin not found."}, status=404)
+    part_id = _i(request.query_params.get("part_id"))
+    if not part_id:
+        return Response({"detail": "part_id is required."}, status=400)
+    return Response(erp_bulletin.part_operations(m["hr_unit_id"], part_id))
