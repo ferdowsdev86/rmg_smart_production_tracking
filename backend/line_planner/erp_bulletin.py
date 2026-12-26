@@ -1,0 +1,365 @@
+"""Operation Bulletin — the ERP's "Operation Breakdown" edit screen, in the planner.
+
+Reads and writes the same tables the ERP page
+(``industrial_engineering/operation-breakdown``) uses:
+
+* ``mbm_ie.operation_breakdown_master`` — one row per style + line
+* ``mbm_ie.operation_breakdown_child``  — one row per operation
+* ``mbm_ie.operation_configuration``    — the unit's operation library per part
+  (source of the "Add Operations" picker)
+
+Unlike the rest of ``erp_data`` this module WRITES to the ERP schema, so every
+write is scoped to one OB master of the active unit and runs in a transaction.
+
+Two deliberate differences from the ERP page:
+
+* an operation removed here is deleted on Update (the ERP only updates / adds
+  rows, so a removed row comes back when the OB is opened again);
+* a row that an ERP line-layout plan already uses cannot be removed.
+"""
+
+from django.db import connections, transaction
+
+from line_planner.erp_data import _CONN, _rows, _unit_cond
+
+# machine_library ids that are manual work (HELPER, IRON): their SMV is the
+# "Manual SMV" and their head-count is HP, exactly as the ERP page treats them.
+MANUAL_MC_IDS = (59, 60)
+
+
+class BulletinError(Exception):
+    """A save the user can fix (shown as the response's ``detail``)."""
+
+    def __init__(self, message, status=400):
+        super().__init__(message)
+        self.status = status
+
+
+# ---------------------------------------------------------------- reads
+
+_MASTER_SQL = """
+SELECT obm.id, obm.hr_unit_id, obm.buyer_id, obm.style_id, obm.line_id,
+       obm.order_qty, obm.efficiency, obm.planed_working_hour,
+       obm.target_hndrd_eff_ten_hrs, obm.target_given_eff_ten_hrs,
+       obm.target_given_eff_one_hrs, obm.no_of_operator, obm.no_of_helper,
+       obm.total_manpower, obm.machine_smv, obm.manual_smv, obm.total_smv,
+       obm.planed_target, obm.pitch_time, obm.total_aml, obm.total_op,
+       obm.total_hp, obm.updated_at,
+       u.hr_unit_short_name AS unit_name,
+       b.b_name             AS buyer_name,
+       s.stl_no,
+       se.se_name,
+       l.hr_line_name,
+       f.hr_floor_name
+FROM mbm_ie.operation_breakdown_master AS obm
+JOIN cuttingedgedb.hr_unit   AS u  ON obm.hr_unit_id = u.hr_unit_id
+JOIN cuttingedgedb.mr_style  AS s  ON obm.style_id   = s.stl_id
+LEFT JOIN cuttingedgedb.mr_season AS se ON s.mr_season_Se_id = se.se_id
+JOIN cuttingedgedb.mr_buyer  AS b  ON obm.buyer_id   = b.b_id
+JOIN cuttingedgedb.hr_line   AS l  ON obm.line_id    = l.hr_line_id
+JOIN cuttingedgedb.hr_floor  AS f  ON l.hr_line_floor_id = f.hr_floor_id
+WHERE obm.id = %s AND {unit}
+"""
+
+_CHILD_SQL = """
+SELECT obc.id, obc.part_id, obc.operation_id, obc.mc_id, obc.smv,
+       obc.tgt_per_hr, obc.tml, obc.aml, obc.op, obc.hp, obc.layout_id,
+       obc.pf_id, obc.folder_id, obc.guide_id, obc.oc_id, obc.remarks,
+       opl.name AS part_name,
+       ol.operation_name,
+       ml.machine_short_name AS machine_name
+FROM mbm_ie.operation_breakdown_child AS obc
+JOIN mbm_ie.operation_part_list  AS opl ON obc.part_id      = opl.id
+JOIN mbm_ie.operation_libraries  AS ol  ON obc.operation_id = ol.id
+LEFT JOIN mbm_ie.machine_library AS ml  ON obc.mc_id        = ml.id
+WHERE obc.obm_id = %s
+ORDER BY obc.id ASC
+"""
+
+
+def master(obm_id: int) -> dict | None:
+    """The OB master of the active unit (None when it is another unit's)."""
+    rows = _rows(_MASTER_SQL.format(unit=_unit_cond("obm.hr_unit_id")), [obm_id])
+    if not rows:
+        return None
+    m = rows[0]
+    m["style_name"] = " ".join(x for x in (m.get("stl_no"), m.get("se_name")) if x)
+    m["line_name"] = f"{m.get('hr_line_name')} ({m.get('hr_floor_name')})"
+    return m
+
+
+def parts(obm_id: int) -> list[dict]:
+    """Operations grouped by part, in the ERP's order: parts as they first
+    appear, operations by id, one running serial over the whole bulletin."""
+    grouped: dict = {}
+    for r in _rows(_CHILD_SQL, [obm_id]):
+        g = grouped.setdefault(
+            r["part_id"],
+            {"part_id": r["part_id"], "part_name": r["part_name"], "operations": []},
+        )
+        g["operations"].append(r)
+    sl = 0
+    for g in grouped.values():
+        for op in g["operations"]:
+            sl += 1
+            op["sl"] = sl
+    return list(grouped.values())
+
+
+def detail(obm_id: int) -> dict | None:
+    m = master(obm_id)
+    if not m:
+        return None
+    return {"master": m, "parts": parts(obm_id)}
+
+
+def attributes() -> dict:
+    """Pick lists of the bulletin: parts, pressure foots, folders, guides."""
+    return {
+        "parts": _rows("SELECT id, name FROM mbm_ie.operation_part_list ORDER BY name"),
+        "pressure_foots": _rows("SELECT id, name FROM mbm_ie.pressure_foots ORDER BY id"),
+        "folders": _rows("SELECT id, name FROM mbm_ie.folders ORDER BY id"),
+        "guides": _rows("SELECT id, name FROM mbm_ie.guides ORDER BY id"),
+        "layout_ids": list(range(1, 101)),
+        "manual_mc_ids": list(MANUAL_MC_IDS),
+    }
+
+
+def part_operations(unit_id: int, part_id: int) -> list[dict]:
+    """The unit's configured operations of one part ("Add Operations" list)."""
+    return _rows(
+        """
+        SELECT oc.id AS oc_id, oc.part AS part_id, opl.name AS part_name,
+               ol.operation_name, oc.operation_id, oc.mc AS mc_id,
+               ml.machine_short_name AS machine_name,
+               oc.smv, oc.capacity AS tgt_per_hr,
+               oc.pf_id, oc.folder_id, oc.guide_id,
+               pf.name AS pf_name, fo.name AS folder_name, g.name AS guide_name
+        FROM mbm_ie.operation_configuration AS oc
+        JOIN mbm_ie.operation_part_list AS opl ON oc.part = opl.id
+        JOIN mbm_ie.operation_libraries AS ol  ON oc.operation_id = ol.id
+        LEFT JOIN mbm_ie.machine_library AS ml ON oc.mc = ml.id
+        LEFT JOIN mbm_ie.pressure_foots AS pf  ON pf.id = oc.pf_id
+        LEFT JOIN mbm_ie.folders AS fo         ON fo.id = oc.folder_id
+        LEFT JOIN mbm_ie.guides  AS g          ON g.id  = oc.guide_id
+        WHERE oc.deleted_at IS NULL AND oc.unit_id = %s AND oc.part = %s
+        ORDER BY oc.id
+        """,
+        [unit_id, str(part_id)],
+    )
+
+
+# ---------------------------------------------------------------- save
+
+def _num(value, default=None):
+    """A float from user input ('' / None / junk → default)."""
+    if value is None or value == "":
+        return default
+    try:
+        n = float(value)
+    except (TypeError, ValueError):
+        return default
+    return n if n == n and abs(n) != float("inf") else default
+
+
+def _int(value, default=None):
+    n = _num(value)
+    return default if n is None else int(n)
+
+
+def _id(value):
+    """A positive integer id, or None."""
+    n = _int(value)
+    return n if n and n > 0 else None
+
+
+def _same_key(*values) -> tuple:
+    """Values normalised for an "is anything different?" comparison."""
+    out = []
+    for v in values:
+        if v is None or v == "":
+            out.append(None)
+        elif isinstance(v, str):
+            out.append(v.strip())
+        else:
+            out.append(round(float(v), 6))
+    return tuple(out)
+
+
+_MASTER_NUMBERS = (
+    # column, integer?, required (NOT NULL in the ERP table)
+    ("order_qty", True, False),
+    ("efficiency", False, True),
+    ("planed_working_hour", False, True),
+    ("target_hndrd_eff_ten_hrs", False, True),
+    ("target_given_eff_ten_hrs", False, True),
+    ("target_given_eff_one_hrs", False, True),
+    ("no_of_operator", True, True),
+    ("no_of_helper", True, False),
+    ("total_manpower", True, True),
+    ("machine_smv", False, False),
+    ("manual_smv", False, False),
+    ("total_smv", False, True),
+    ("planed_target", True, False),
+    ("pitch_time", False, True),
+    ("total_aml", False, False),
+    ("total_op", False, False),
+    ("total_hp", False, False),
+)
+
+
+def save(obm_id: int, data: dict) -> dict:
+    """Update one bulletin: master figures, changed / new operations, and the
+    operations the user removed. Returns the bulletin as stored."""
+    m = master(obm_id)
+    if not m:
+        raise BulletinError("Operation bulletin not found.", status=404)
+
+    fields = data.get("master") or {}
+    ops = []
+    for part in data.get("parts") or []:
+        part_id = _id(part.get("part_id"))
+        for op in part.get("operations") or []:
+            ops.append((part_id, op))
+    if not ops:
+        raise BulletinError("Please add at least one operation.")
+    removed = sorted({i for i in (_id(x) for x in data.get("removed_ids") or []) if i})
+
+    values = {}
+    for column, is_int, required in _MASTER_NUMBERS:
+        if column == "order_qty" and "order_qty" not in fields:
+            raw = fields.get("style_qty")          # the ERP page's own field name
+        else:
+            raw = fields.get(column)
+        n = _int(raw) if is_int else _num(raw)
+        if n is None and required:
+            n = 0
+        if n is not None and n < 0:
+            raise BulletinError(f"{column.replace('_', ' ')} cannot be negative.")
+        values[column] = n
+    if not values["total_manpower"]:
+        raise BulletinError("Total manpower is required.")
+    if not values["planed_working_hour"]:
+        raise BulletinError("Planned working hour is required.")
+
+    with transaction.atomic(using=_CONN):
+        with connections[_CONN].cursor() as cur:
+            cur.execute(
+                "SELECT id, tml, aml, op, hp, layout_id, pf_id, folder_id, guide_id, "
+                "remarks FROM mbm_ie.operation_breakdown_child "
+                "WHERE obm_id = %s FOR UPDATE",
+                [obm_id],
+            )
+            stored = {int(r[0]): _same_key(*r[1:]) for r in cur.fetchall()}
+            own_ids = set(stored)
+
+            sent_ids = [_id(op.get("id")) for _, op in ops if _id(op.get("id"))]
+            foreign = [i for i in sent_ids if i not in own_ids]
+            if foreign:
+                raise BulletinError(
+                    "This bulletin changed in the ERP since it was opened. "
+                    "Reload it and try again.",
+                    status=409,
+                )
+            removed = [i for i in removed if i in own_ids and i not in sent_ids]
+
+            if removed:
+                marks = ",".join(["%s"] * len(removed))
+                cur.execute(
+                    "SELECT DISTINCT ol.operation_name "
+                    "FROM mbm_ie.line_layout_machine_operations AS llmo "
+                    "JOIN mbm_ie.operation_breakdown_child AS obc ON obc.id = llmo.obc_id "
+                    "JOIN mbm_ie.operation_libraries AS ol ON ol.id = obc.operation_id "
+                    f"WHERE llmo.obc_id IN ({marks})",
+                    removed,
+                )
+                used = [r[0] for r in cur.fetchall()]
+                if used:
+                    raise BulletinError(
+                        "Cannot remove " + ", ".join(used[:5])
+                        + (" …" if len(used) > 5 else "")
+                        + " — an ERP line layout plan uses it.",
+                        status=409,
+                    )
+
+            # look-ups for validating new rows
+            cur.execute("SELECT id FROM mbm_ie.operation_part_list")
+            part_ids = {int(r[0]) for r in cur.fetchall()}
+
+            for part_id, op in ops:
+                row = {
+                    "tml": _num(op.get("tml"), 0),
+                    "aml": _num(op.get("aml")),
+                    "op": _num(op.get("op")),
+                    "hp": _num(op.get("hp")),
+                    "layout_id": _id(op.get("layout_id")),
+                    "pf_id": _id(op.get("pf_id")),
+                    "folder_id": _id(op.get("folder_id")),
+                    "guide_id": _id(op.get("guide_id")),
+                    "remarks": (str(op.get("remarks") or "").strip()[:191] or None),
+                }
+                for key in ("tml", "aml", "op", "hp"):
+                    if row[key] is not None and row[key] < 0:
+                        raise BulletinError(f"{key.upper()} cannot be negative.")
+                child_id = _id(op.get("id"))
+                if child_id:
+                    # an untouched row keeps its updated_at
+                    if stored[child_id] == _same_key(
+                        row["tml"], row["aml"], row["op"], row["hp"], row["layout_id"],
+                        row["pf_id"], row["folder_id"], row["guide_id"], row["remarks"],
+                    ):
+                        continue
+                    cur.execute(
+                        "UPDATE mbm_ie.operation_breakdown_child SET "
+                        "tml=%s, aml=%s, op=%s, hp=%s, layout_id=%s, pf_id=%s, "
+                        "folder_id=%s, guide_id=%s, remarks=%s, updated_at=NOW() "
+                        "WHERE id=%s AND obm_id=%s",
+                        [row["tml"], row["aml"], row["op"], row["hp"],
+                         row["layout_id"], row["pf_id"], row["folder_id"],
+                         row["guide_id"], row["remarks"], child_id, obm_id],
+                    )
+                    continue
+
+                operation_id = _id(op.get("operation_id"))
+                mc_id = _int(op.get("mc_id"))
+                smv = _num(op.get("smv"))
+                if part_id not in part_ids:
+                    raise BulletinError("Unknown part in a new operation.")
+                if not operation_id or mc_id is None or smv is None or smv < 0:
+                    raise BulletinError("A new operation is missing its operation, machine or SMV.")
+                cur.execute(
+                    "SELECT 1 FROM mbm_ie.operation_libraries WHERE id = %s", [operation_id]
+                )
+                if not cur.fetchone():
+                    raise BulletinError("A new operation is not in the operation library.")
+                cur.execute(
+                    "INSERT INTO mbm_ie.operation_breakdown_child "
+                    "(obm_id, part_id, operation_id, mc_id, smv, tgt_per_hr, tml, aml, "
+                    " op, hp, remarks, pf_id, folder_id, guide_id, oc_id, layout_id, "
+                    " created_at, updated_at) "
+                    "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,NOW(),NOW())",
+                    [obm_id, part_id, operation_id, mc_id, smv,
+                     _num(op.get("tgt_per_hr"), 0), row["tml"], row["aml"], row["op"],
+                     row["hp"], row["remarks"], row["pf_id"], row["folder_id"],
+                     row["guide_id"], _id(op.get("oc_id")), row["layout_id"]],
+                )
+
+            if removed:
+                marks = ",".join(["%s"] * len(removed))
+                cur.execute(
+                    "DELETE FROM mbm_ie.operation_breakdown_child "
+                    f"WHERE obm_id = %s AND id IN ({marks})",
+                    [obm_id, *removed],
+                )
+
+            columns = [c for c, _, _ in _MASTER_NUMBERS]
+            if _same_key(*(values[c] for c in columns)) == _same_key(*(m.get(c) for c in columns)):
+                return detail(obm_id)
+            cur.execute(
+                "UPDATE mbm_ie.operation_breakdown_master SET "
+                + ", ".join(f"{c}=%s" for c in columns)
+                + ", updated_at=NOW() WHERE id=%s",
+                [values[c] for c in columns] + [obm_id],
+            )
+
+    return detail(obm_id)

@@ -113,7 +113,14 @@ ORDER BY obc.id ASC
 
 
 def ob_rows(obm_id: int) -> list[dict]:
-    return _rows(_OB_SQL, [obm_id])
+    """OB operations in bulletin order: parts as they first appear, then by id
+    (an operation added to an earlier part later still sits with its part)."""
+    rows = _rows(_OB_SQL, [obm_id])
+    part_order: dict = {}
+    for r in rows:
+        part_order.setdefault(r["part_id"], len(part_order))
+    rows.sort(key=lambda r: (part_order[r["part_id"]], r["id"]))
+    return rows
 
 
 def ob_operations(obm_id: int) -> list[dict]:
