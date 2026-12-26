@@ -25,18 +25,53 @@ import api from "../../lib/api";
 import { useAuthStore } from "../../store/useAuthStore";
 
 /**
- * Operation Bulletin — the ERP's "Edit Operation Breakdown" screen
- * (erp.mbm.group/industrial_engineering/operation-breakdown) inside the Sewing
- * Line Layout Planner. Same fields, same calculations, same tables: Update
- * writes to the ERP operation breakdown of the selected style + line.
+ * Operation Bulletin form — the ERP's "Add / Edit Operation Breakdown" screen
+ * (erp.mbm.group/industrial_engineering/operation-breakdown). Same fields,
+ * same calculations, same tables: Save / Update writes to the ERP operation
+ * breakdown. With an obmId it edits that bulletin; without one it is a new
+ * bulletin for the active unit.
  */
 
-const num = (v) => {
+export const num = (v) => {
   const n = parseFloat(v);
   return Number.isFinite(n) ? n : 0;
 };
-const show = (v) => (v === null || v === undefined ? "" : v);
-const sum = (ops, key) => ops.reduce((t, o) => t + num(o[key]), 0);
+export const show = (v) => (v === null || v === undefined ? "" : v);
+export const sum = (ops, key) => ops.reduce((t, o) => t + num(o[key]), 0);
+
+/** Machine requirement: OP per sewing machine, HP per manual machine, laid out
+ *  in three name / total column pairs as the ERP prints it. */
+export function machineRequirement(ops, manual) {
+  const group = (rows, key) => {
+    const by = new Map();
+    rows.forEach((o) => {
+      const g = by.get(o.mc_id) || { mc_id: Number(o.mc_id), name: o.machine_name, total: 0 };
+      g.total += num(o[key]);
+      by.set(o.mc_id, g);
+    });
+    return [...by.values()]
+      .map((g) => ({ ...g, total: Math.round(g.total) }))
+      .sort((a, b) => a.mc_id - b.mc_id);
+  };
+  const op = group(ops.filter((o) => !manual.has(Number(o.mc_id))), "op");
+  const hp = group(ops.filter((o) => manual.has(Number(o.mc_id))), "hp");
+  const cols = [[], [], []];
+  [...op, ...hp].forEach((item, i) => cols[i % 3].push(item));
+  return {
+    cols,
+    rows: Math.max(...cols.map((c) => c.length)),
+    opTotal: op.reduce((t, g) => t + g.total, 0),
+    hpTotal: hp.reduce((t, g) => t + g.total, 0),
+  };
+}
+
+const BLANK_MASTER = {
+  buyer_id: "", style_id: "", style_name: "", line_id: "", order_qty: "",
+  efficiency: "", planed_working_hour: "", total_manpower: "", planed_target: "",
+  target_hndrd_eff_ten_hrs: 0, target_given_eff_ten_hrs: 0, target_given_eff_one_hrs: 0,
+  no_of_operator: 0, no_of_helper: 0, machine_smv: 0, manual_smv: 0, total_smv: 0,
+  pitch_time: 0,
+};
 
 let keySeq = 0;
 const newKey = () => `n${++keySeq}`;
@@ -99,20 +134,22 @@ function withHeads(master, parts) {
   };
 }
 
-export default function OperationBulletin({ obmId, onSaved }) {
+export default function OperationBulletin({ obmId, onSaved, onBack }) {
+  const isNew = !obmId;
   const token = useAuthStore((s) => s.accessToken);
   const readOnly = useAuthStore((s) => s.displayOnly);
+  const unitId = useAuthStore((s) => s.unitId);
   const qc = useQueryClient();
 
   const bulletinQ = useQuery({
     queryKey: ["lp-bulletin", String(obmId)],
     queryFn: () => api.get(`/line-planner/erp/bulletin/${obmId}/`).then((r) => r.data),
-    enabled: !!token && !!obmId,
+    enabled: !!token && !isNew,
   });
   const attrsQ = useQuery({
-    queryKey: ["lp-bulletin-attributes"],
+    queryKey: ["lp-bulletin-attributes", String(unitId)],
     queryFn: () => api.get("/line-planner/erp/bulletin-attributes/").then((r) => r.data),
-    enabled: !!token && !!obmId,
+    enabled: !!token,
     staleTime: 10 * 60 * 1000,
   });
   const attrs = attrsQ.data || {};
@@ -122,13 +159,12 @@ export default function OperationBulletin({ obmId, onSaved }) {
   const [parts, setParts] = useState([]);
   const [removedIds, setRemovedIds] = useState([]);
   const [dirty, setDirty] = useState(false);
-  const [open, setOpen] = useState(true);
   const [fullscreen, setFullscreen] = useState(false);
   const [collapsed, setCollapsed] = useState({});
   const [filter, setFilter] = useState(EMPTY_FILTER);
   const [partPick, setPartPick] = useState("");
   const [picker, setPicker] = useState(null); // part index whose operations are being picked
-  const [confirm, setConfirm] = useState(null); // {title, text, run}
+  const [confirm, setConfirm] = useState(null); // {title, text, run, action}
   const tableRef = useRef(null);
 
   // (re)load the editable copy whenever the stored bulletin arrives
@@ -149,6 +185,12 @@ export default function OperationBulletin({ obmId, onSaved }) {
     setPicker(null);
   }, [bulletinQ.data]);
 
+  // a new bulletin starts blank, in the active unit
+  useEffect(() => {
+    if (!isNew || master || !attrs.unit) return;
+    setMaster({ ...BLANK_MASTER, hr_unit_id: attrs.unit.id, unit_name: attrs.unit.name });
+  }, [isNew, master, attrs.unit]);
+
   useEffect(() => {
     if (!fullscreen) return undefined;
     const onKey = (e) => e.key === "Escape" && setFullscreen(false);
@@ -159,8 +201,10 @@ export default function OperationBulletin({ obmId, onSaved }) {
   const saveMutation = useMutation({
     mutationFn: () => {
       const all = parts.flatMap((p) => p.operations);
-      return api
-        .put(`/line-planner/erp/bulletin/${obmId}/`, {
+      const send = isNew
+        ? (body) => api.post("/line-planner/erp/bulletin/", body)
+        : (body) => api.put(`/line-planner/erp/bulletin/${obmId}/`, body);
+      return send({
           master: {
             ...master,
             total_aml: sum(all, "aml").toFixed(2),
@@ -173,14 +217,15 @@ export default function OperationBulletin({ obmId, onSaved }) {
         .then((r) => r.data);
     },
     onSuccess: (data) => {
-      qc.setQueryData(["lp-bulletin", String(obmId)], data);
+      qc.setQueryData(["lp-bulletin", String(data.master.id)], data);
       qc.invalidateQueries({ queryKey: ["lp-erp-styles"] });
-      toast.success("Operation bulletin updated");
+      toast.success(isNew ? "Operation bulletin saved" : "Operation bulletin updated");
+      setDirty(false);
       onSaved?.(data.master);
     },
     onError: (err) => {
       if (err?.response?.status === 403) return; // api.js already explained it
-      toast.error(err?.response?.data?.detail || "Update failed");
+      toast.error(err?.response?.data?.detail || (isNew ? "Save failed" : "Update failed"));
     },
   });
 
@@ -337,29 +382,7 @@ export default function OperationBulletin({ obmId, onSaved }) {
   }, [parts, filter, hasFilter]);
   const visibleOps = visibleParts.flatMap((p) => p.operations);
 
-  const machineSummary = useMemo(() => {
-    const group = (ops, key) => {
-      const by = new Map();
-      ops.forEach((o) => {
-        const g = by.get(o.mc_id) || { mc_id: Number(o.mc_id), name: o.machine_name, total: 0 };
-        g.total += num(o[key]);
-        by.set(o.mc_id, g);
-      });
-      return [...by.values()]
-        .map((g) => ({ ...g, total: Math.round(g.total) }))
-        .sort((a, b) => a.mc_id - b.mc_id);
-    };
-    const op = group(allOps.filter((o) => !manual.has(Number(o.mc_id))), "op");
-    const hp = group(allOps.filter((o) => manual.has(Number(o.mc_id))), "hp");
-    const cols = [[], [], []];
-    [...op, ...hp].forEach((item, i) => cols[i % 3].push(item));
-    return {
-      cols,
-      rows: Math.max(...cols.map((c) => c.length)),
-      opTotal: op.reduce((t, g) => t + g.total, 0),
-      hpTotal: hp.reduce((t, g) => t + g.total, 0),
-    };
-  }, [allOps, manual]);
+  const machineSummary = useMemo(() => machineRequirement(allOps, manual), [allOps, manual]);
 
   // Enter / ↓ / ↑ walk down and up a column, as in the ERP grid
   function onNavKey(e, col, sl) {
@@ -369,21 +392,42 @@ export default function OperationBulletin({ obmId, onSaved }) {
     tableRef.current?.querySelector(`[data-nav="${col}-${sl + step}"]`)?.focus();
   }
 
-  if (!obmId) return null;
+  function goBack() {
+    if (!dirty) return onBack?.();
+    return setConfirm({
+      title: "Discard changes?",
+      text: "This bulletin has changes that are not saved yet.",
+      action: "Discard",
+      run: () => onBack?.(),
+    });
+  }
+
+  // new bulletin: the three pick fields the ERP locks once it is saved
+  async function pickStyle(style) {
+    apply({ ...master, style_id: style.stl_id, style_name: style.stl_no }, parts);
+    try {
+      const { data } = await api.get("/line-planner/erp/bulletin-styles/", { params: { style_id: style.stl_id } });
+      setMaster((m) => (m && m.style_id === style.stl_id ? { ...m, order_qty: data.qty } : m));
+    } catch {
+      /* order qty stays for the user to type */
+    }
+  }
+  const canSave = isNew
+    ? !!(master?.buyer_id && master?.style_id && master?.line_id) && allOps.length > 0
+    : dirty && allOps.length > 0;
 
   const headerBar = (
     <div className="flex flex-col gap-2 bg-gradient-to-r from-teal-600 to-cyan-600 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
-      <button
-        type="button"
-        onClick={() => setOpen((o) => !o)}
-        className="flex items-center gap-2 text-left text-base font-bold tracking-wide text-white"
-        title={open ? "Collapse" : "Expand"}
-      >
-        <ChevronDown className={`h-4 w-4 transition-transform ${open ? "" : "-rotate-90"}`} />
-        <ClipboardList className="h-5 w-5" /> Operation Bulletin
-      </button>
+      <div className="flex items-center gap-2 text-base font-bold tracking-wide text-white">
+        {onBack ? (
+          <button type="button" onClick={goBack} title="Back to the list" className="rounded-md border border-white/60 p-1 hover:bg-white/10">
+            <ChevronLeft className="h-4 w-4" />
+          </button>
+        ) : null}
+        <ClipboardList className="h-5 w-5" /> {isNew ? "Add" : "Edit"} Operation Breakdown
+      </div>
       <div className="flex flex-wrap items-center gap-2 text-xs text-cyan-50">
-        {master ? (
+        {master && !isNew ? (
           <span>
             {master.style_name} · {master.hr_line_name} · {allOps.length} operations
           </span>
@@ -394,19 +438,20 @@ export default function OperationBulletin({ obmId, onSaved }) {
         {!readOnly ? (
           <button
             type="button"
-            disabled={!dirty || saveMutation.isPending || !allOps.length}
+            disabled={!canSave || saveMutation.isPending}
             onClick={() => saveMutation.mutate()}
             className="inline-flex items-center gap-1.5 rounded-lg bg-white px-3 py-1.5 text-sm font-semibold text-teal-700 shadow hover:bg-teal-50 disabled:opacity-60"
             title="Save to the ERP operation breakdown"
           >
-            <Save className="h-4 w-4" /> {saveMutation.isPending ? "Updating…" : "Update"}
+            <Save className="h-4 w-4" />{" "}
+            {saveMutation.isPending ? "Saving…" : isNew ? "Save" : "Update"}
           </button>
         ) : null}
       </div>
     </div>
   );
 
-  if (bulletinQ.isLoading || !master) {
+  if ((!isNew && bulletinQ.isLoading) || !master) {
     return (
       <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-card">
         {headerBar}
@@ -424,16 +469,43 @@ export default function OperationBulletin({ obmId, onSaved }) {
     <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-card">
       {headerBar}
 
-      {open ? (
-        <div className="space-y-3 p-3">
+      <div className="space-y-3 p-3">
           {/* master figures — same grid as the ERP form */}
           <div className="grid grid-cols-1 gap-x-4 gap-y-1.5 md:grid-cols-3">
             <Info label="Unit" value={master.unit_name} />
-            <Info label="Buyer" value={master.buyer_name} />
-            <Info label="Style" value={master.style_name} />
+            {isNew ? (
+              <Pick label="Buyer">
+                <select
+                  value={master.buyer_id}
+                  onChange={(e) => apply({ ...master, buyer_id: e.target.value, style_id: "", style_name: "" }, parts)}
+                  className={pickCls}
+                >
+                  <option value="">Select Buyer Name</option>
+                  {(attrs.buyers || []).map((b) => <option key={b.b_id} value={b.b_id}>{b.b_name}</option>)}
+                </select>
+              </Pick>
+            ) : (
+              <Info label="Buyer" value={master.buyer_name} />
+            )}
+            {isNew ? (
+              <Pick label="Style">
+                <StylePicker buyerId={master.buyer_id} value={master.style_name} onPick={pickStyle} />
+              </Pick>
+            ) : (
+              <Info label="Style" value={master.style_name} />
+            )}
 
             <Cell label="Order Qty" value={master.order_qty} onChange={setField("order_qty")} disabled={readOnly} />
-            <Info label="Line No" value={master.line_name} />
+            {isNew ? (
+              <Pick label="Line No">
+                <select value={master.line_id} onChange={(e) => apply({ ...master, line_id: e.target.value }, parts)} className={pickCls}>
+                  <option value="">Select Line Name</option>
+                  {(attrs.lines || []).map((l) => <option key={l.line_id} value={l.line_id}>{l.line_name}</option>)}
+                </select>
+              </Pick>
+            ) : (
+              <Info label="Line No" value={master.line_name} />
+            )}
             <Cell label="Planed Working Hr" value={master.planed_working_hour} onChange={setField("planed_working_hour", true)} disabled={readOnly} />
 
             <Cell label="Efficiency %" value={master.efficiency} onChange={setField("efficiency", true)} disabled={readOnly} />
@@ -617,12 +689,10 @@ export default function OperationBulletin({ obmId, onSaved }) {
               </tfoot>
             </table>
           ) : null}
-        </div>
-      ) : null}
+      </div>
 
       {picker !== null && parts[picker] ? (
         <OperationPicker
-          obmId={obmId}
           part={parts[picker]}
           onClose={() => setPicker(null)}
           onConfirm={(picked) => addOperations(picker, picked)}
@@ -650,7 +720,7 @@ export default function OperationBulletin({ obmId, onSaved }) {
                 }}
                 className="rounded-lg bg-rose-600 px-4 py-1.5 text-sm font-semibold text-white hover:bg-rose-700"
               >
-                Yes, Remove
+                {confirm.action || "Yes, Remove"}
               </button>
             </div>
           </div>
@@ -786,6 +856,63 @@ function Info({ label, value }) {
   );
 }
 
+const pickCls =
+  "w-full rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-sm text-slate-900 focus:border-teal-400 focus:outline-none";
+
+function Pick({ label, children }) {
+  return (
+    <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1.3fr)] items-center gap-2">
+      <span className="text-[13px] font-semibold text-slate-700">{label}</span>
+      {children}
+    </div>
+  );
+}
+
+/** Type-to-search style list of the chosen buyer (new bulletin). */
+function StylePicker({ buyerId, value, onPick }) {
+  const [text, setText] = useState("");
+  const [term, setTerm] = useState("");
+  const [open, setOpen] = useState(false);
+  useEffect(() => {
+    const t = setTimeout(() => setTerm(text.trim()), 400);
+    return () => clearTimeout(t);
+  }, [text]);
+  useEffect(() => setText(""), [buyerId]);
+  const q = useQuery({
+    queryKey: ["lp-bulletin-styles", String(buyerId), term],
+    queryFn: () =>
+      api.get("/line-planner/erp/bulletin-styles/", { params: { buyer_id: buyerId, search: term } }).then((r) => r.data),
+    enabled: !!buyerId && open,
+  });
+  return (
+    <div className="relative">
+      <input
+        type="text"
+        disabled={!buyerId}
+        value={open ? text : value || ""}
+        onFocus={() => setOpen(true)}
+        onBlur={() => setTimeout(() => setOpen(false), 150)}
+        onChange={(e) => setText(e.target.value)}
+        placeholder={buyerId ? "Search Style Name" : "Select a buyer first"}
+        className={`${pickCls} disabled:bg-slate-100`}
+      />
+      {open && buyerId ? (
+        <ul className="absolute left-0 right-0 top-full z-30 mt-1 max-h-60 overflow-auto rounded-lg border border-slate-200 bg-white py-1 text-sm shadow-lg">
+          {q.isLoading ? <li className="px-3 py-1.5 text-slate-400">Searching…</li> : null}
+          {(q.data || []).map((s) => (
+            <li key={s.stl_id}>
+              <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => { onPick(s); setOpen(false); }} className="block w-full px-3 py-1.5 text-left hover:bg-teal-50">
+                {s.stl_no}
+              </button>
+            </li>
+          ))}
+          {!q.isLoading && !(q.data || []).length ? <li className="px-3 py-1.5 text-slate-400">No style found</li> : null}
+        </ul>
+      ) : null}
+    </div>
+  );
+}
+
 function Cell({ label, value, onChange, readOnly, disabled }) {
   return (
     <label className="grid grid-cols-[minmax(0,1fr)_minmax(0,1.3fr)] items-center gap-2">
@@ -804,12 +931,13 @@ function Cell({ label, value, onChange, readOnly, disabled }) {
 }
 
 /** "Add Operations": the unit's configured operations of one part. */
-function OperationPicker({ obmId, part, onClose, onConfirm }) {
+function OperationPicker({ part, onClose, onConfirm }) {
+  const unitId = useAuthStore((s) => s.unitId);
   const listQ = useQuery({
-    queryKey: ["lp-bulletin-part-ops", String(obmId), String(part.part_id)],
+    queryKey: ["lp-bulletin-part-ops", String(unitId), String(part.part_id)],
     queryFn: () =>
       api
-        .get(`/line-planner/erp/bulletin/${obmId}/part-operations/`, { params: { part_id: part.part_id } })
+        .get("/line-planner/erp/bulletin-part-operations/", { params: { part_id: part.part_id } })
         .then((r) => r.data),
   });
   const all = listQ.data || [];

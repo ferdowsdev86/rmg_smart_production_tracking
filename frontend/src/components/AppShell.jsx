@@ -10,6 +10,7 @@ import {
   Settings,
   SlidersHorizontal,
   LayoutGrid,
+  ListChecks,
   ListTree,
   Workflow,
   Wrench,
@@ -27,6 +28,7 @@ import { UnitSwitcher } from "./UnitSwitcher";
 const nav = [
   { to: "/", label: "Floor Dashboard", icon: LayoutDashboard },
   { to: "/lines", label: "Finishing Line", icon: Map },
+  { to: "/operation-bulletin", label: "Operation Bulletin", icon: ListChecks },
   { to: "/line-layout", label: "Line Layout", icon: ListTree },
   { to: "/machinery-dashboard", label: "Machinery Dashboard", icon: Cog },
   { to: "/machine-list", label: "Machine List", icon: Wrench },
