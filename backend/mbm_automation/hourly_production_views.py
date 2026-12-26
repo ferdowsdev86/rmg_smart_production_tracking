@@ -139,7 +139,7 @@ class HourlyProductionView(APIView):
             cursor.execute("SELECT 1")
 
         hours = list(range(8, 20))
-        extra = sorted({int(c[3]) for c in cells} - set(hours))
+        extra = sorted({int(c[4]) for c in cells} - set(hours))
         hours += extra
 
         groups: dict = {}
