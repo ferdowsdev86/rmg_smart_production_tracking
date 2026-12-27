@@ -18,6 +18,7 @@ from mbm_automation.line_dashboard_views import (
     LineDayDashboardView,
     TargetOutputReportView,
 )
+from mbm_automation.line_flow import LineFlowView
 from mbm_automation.production_summary import MachineProductionSummaryView
 from mbm_automation.quality_views import (
     QualityBundleView,
@@ -101,6 +102,10 @@ urlpatterns = [
     path(
         "manhour/count_from/",
         ManHourCountFromView.as_view(),
+    ),
+    path(
+        "line_flow/",
+        LineFlowView.as_view(),
     ),
     path(
         "hourly_production/",
