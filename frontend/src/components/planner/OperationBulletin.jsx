@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import toast from "react-hot-toast";
 import {
@@ -283,15 +284,17 @@ export default function OperationBulletin({ obmId, copyFrom, onSaved, onBack }) 
   const setField = (key, recalc) => (e) =>
     apply({ ...master, [key]: e.target.value }, parts, { recalc, heads: key === "total_manpower" });
 
+  /** Edit one row: a field and its value, or an object of several fields. */
   function setOp(pi, key, opKey, value) {
+    const patch = typeof opKey === "object" ? opKey : { [opKey]: value };
     apply(
       master,
       parts.map((p, i) =>
         i !== pi
           ? p
-          : { ...p, operations: p.operations.map((o) => (o._key === key ? { ...o, [opKey]: value } : o)) }
+          : { ...p, operations: p.operations.map((o) => (o._key === key ? { ...o, ...patch } : o)) }
       ),
-      { heads: opKey === "hp" }
+      { heads: "hp" in patch }
     );
   }
 
@@ -375,6 +378,8 @@ export default function OperationBulletin({ obmId, copyFrom, onSaved, onBack }) 
       op: "",
       hp: "",
       layout_id: null,
+      employee_id: null,
+      employee_name: "",
       pf_id: o.pf_id ?? null,
       folder_id: o.folder_id ?? null,
       guide_id: o.guide_id ?? null,
@@ -641,7 +646,7 @@ export default function OperationBulletin({ obmId, copyFrom, onSaved, onBack }) 
                     <td className={filterTd}>
                       <FilterSelect value={filter.mc_id} options={machineList} onChange={(v) => setFilter((f) => ({ ...f, mc_id: v }))} />
                     </td>
-                    <td className={filterTd} colSpan={7} />
+                    <td className={filterTd} colSpan={8} />
                     <td className={filterTd}>
                       <FilterSelect value={filter.pf_id} options={attrs.pressure_foots} onChange={(v) => setFilter((f) => ({ ...f, pf_id: v }))} />
                     </td>
@@ -667,7 +672,7 @@ export default function OperationBulletin({ obmId, copyFrom, onSaved, onBack }) 
                 <tbody>
                   {visibleParts.length === 0 ? (
                     <tr>
-                      <td colSpan={15} className="px-3 py-8 text-center text-sm text-slate-400">
+                      <td colSpan={COLUMNS.length + 1} className="px-3 py-8 text-center text-sm text-slate-400">
                         {hasFilter ? "No operation matches the filter." : "No operations yet — select a part name to add operations."}
                       </td>
                     </tr>
@@ -680,6 +685,7 @@ export default function OperationBulletin({ obmId, copyFrom, onSaved, onBack }) 
                       onToggle={() => setCollapsed((c) => ({ ...c, [part.part_id]: !c[part.part_id] }))}
                       readOnly={readOnly}
                       attrs={attrs}
+                      lineId={master.line_id}
                       onPick={() => setPicker(part.index)}
                       onRemovePart={() => removePart(part.index)}
                       onSetOp={(key, k, v) => setOp(part.index, key, k, v)}
@@ -699,7 +705,7 @@ export default function OperationBulletin({ obmId, copyFrom, onSaved, onBack }) 
                       <td className={totalTd}>{sum(visibleOps, "aml").toFixed(2)}</td>
                       <td className={totalTd}>{sum(visibleOps, "op").toFixed(2)}</td>
                       <td className={totalTd}>{sum(visibleOps, "hp").toFixed(2)}</td>
-                      <td colSpan={6} className="border-t border-slate-300" />
+                      <td colSpan={7} className="border-t border-slate-300" />
                     </tr>
                   </tfoot>
                 ) : null}
@@ -788,7 +794,7 @@ const COPIED_FIGURES = [
 const EMPTY_FILTER = { operation_name: "", mc_id: "", pf_id: "", folder_id: "", guide_id: "" };
 const COLUMNS = [
   "#", "Operation", "MC", "S.M.V", "TGT./HR.", "TML", "AML", "OP", "HP",
-  "Layout ID", "Pressure Foots", "Folder", "Attachment & Gauge", "Remarks",
+  "Layout ID", "Employee ID", "Pressure Foots", "Folder", "Attachment & Gauge", "Remarks",
 ];
 const filterTd = "border-b border-slate-200 px-1.5 py-1.5";
 const totalTd = "border-t border-slate-300 px-2 py-1.5 text-center tabular-nums";
@@ -800,13 +806,13 @@ const rowSelect =
   "w-full min-w-[120px] rounded-md border border-slate-200 bg-white px-1.5 py-1 text-[13px] text-slate-700 focus:border-teal-400 focus:outline-none disabled:bg-slate-50";
 
 function PartRows({
-  part, collapsed, onToggle, readOnly, attrs,
+  part, collapsed, onToggle, readOnly, attrs, lineId,
   onPick, onRemovePart, onSetOp, onDuplicate, onRemove, onNavKey,
 }) {
   return (
     <>
       <tr className="bg-teal-50">
-        <td colSpan={15} className="border-b border-teal-100 px-2 py-1.5">
+        <td colSpan={COLUMNS.length + 1} className="border-b border-teal-100 px-2 py-1.5">
           <div className="flex flex-wrap items-center gap-2">
             <button type="button" onClick={onToggle} title={collapsed ? "Expand" : "Collapse"} className="text-teal-700">
               <ChevronDown className={`h-4 w-4 transition-transform ${collapsed ? "-rotate-90" : ""}`} />
@@ -857,6 +863,15 @@ function PartRows({
                     {(attrs.layout_ids || []).map((n) => <option key={n} value={n}>{n}</option>)}
                   </select>
                 </td>
+                <td className={td}>
+                  <EmployeePicker
+                    disabled={readOnly}
+                    lineId={lineId}
+                    value={op.employee_id}
+                    name={op.employee_name}
+                    onPick={(e) => onSetOp(op._key, { employee_id: e?.employee_id || null, employee_name: e?.employee_name || "" })}
+                  />
+                </td>
                 <td className={td}><RowSelect disabled={readOnly} value={op.pf_id} options={attrs.pressure_foots} placeholder="Choose Pressure Foot ..." onChange={edit("pf_id")} /></td>
                 <td className={td}><RowSelect disabled={readOnly} value={op.folder_id} options={attrs.folders} placeholder="Choose Folder ..." onChange={edit("folder_id")} /></td>
                 <td className={td}><RowSelect disabled={readOnly} value={op.guide_id} options={attrs.guides} placeholder="Choose Guide ..." onChange={edit("guide_id")} /></td>
@@ -879,6 +894,138 @@ function PartRows({
             );
           })}
     </>
+  );
+}
+
+/** Type-to-search employee of the active unit (HR list); the row keeps the
+ *  employee's ID. The list opens over the table, so the grid's own scrolling
+ *  does not cut it off. */
+function EmployeePicker({ value, name, lineId, disabled, onPick }) {
+  const [text, setText] = useState("");
+  const [term, setTerm] = useState("");
+  const [open, setOpen] = useState(false);
+  const [active, setActive] = useState(0);
+  const [box, setBox] = useState(null);
+  const inputRef = useRef(null);
+  const unitId = useAuthStore((s) => s.unitId);
+
+  useEffect(() => {
+    const t = setTimeout(() => setTerm(text.trim()), 300);
+    return () => clearTimeout(t);
+  }, [text]);
+
+  const q = useQuery({
+    queryKey: ["lp-bulletin-employees", String(unitId), String(lineId || ""), term],
+    queryFn: () =>
+      api
+        .get("/line-planner/erp/bulletin-employees/", { params: { search: term, line_id: lineId || undefined } })
+        .then((r) => r.data),
+    enabled: open,
+    staleTime: 60 * 1000,
+  });
+  const list = q.data || [];
+  useEffect(() => setActive(0), [q.data]);
+
+  // keep the list under (or, near the bottom of the screen, above) the input
+  useLayoutEffect(() => {
+    if (!open) return undefined;
+    const place = () => {
+      const r = inputRef.current?.getBoundingClientRect();
+      if (!r) return;
+      const below = window.innerHeight - r.bottom;
+      const up = below < 230 && r.top > below;
+      setBox({
+        left: Math.max(8, Math.min(r.left, window.innerWidth - 328)),
+        ...(up ? { bottom: window.innerHeight - r.top + 4 } : { top: r.bottom + 4 }),
+        maxHeight: Math.max(120, Math.min(260, (up ? r.top : below) - 12)),
+      });
+    };
+    place();
+    window.addEventListener("scroll", place, true);
+    window.addEventListener("resize", place);
+    return () => {
+      window.removeEventListener("scroll", place, true);
+      window.removeEventListener("resize", place);
+    };
+  }, [open]);
+
+  const close = () => {
+    setOpen(false);
+    setText("");
+  };
+  const pick = (e) => {
+    onPick(e);
+    close();
+    inputRef.current?.blur();
+  };
+  function onKeyDown(e) {
+    if (e.key === "Escape") return inputRef.current?.blur();
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      const step = e.key === "ArrowDown" ? 1 : -1;
+      return setActive((a) => Math.max(0, Math.min(list.length - 1, a + step)));
+    }
+    if (e.key === "Enter") {
+      e.preventDefault();
+      if (list[active]) pick(list[active]);
+    }
+    return undefined;
+  }
+
+  return (
+    <div className="relative w-[150px]">
+      <input
+        ref={inputRef}
+        type="text"
+        autoComplete="off"
+        disabled={disabled}
+        value={open ? text : show(value)}
+        title={value ? `${value}${name ? ` — ${name}` : ""}` : ""}
+        placeholder={open && value ? String(value) : "Search employee"}
+        onFocus={() => setOpen(true)}
+        onBlur={close}
+        onChange={(e) => setText(e.target.value)}
+        onKeyDown={onKeyDown}
+        className={`w-full rounded-md border border-slate-200 bg-white py-1 pl-1.5 text-[13px] text-slate-700 focus:border-teal-400 focus:outline-none disabled:bg-slate-50 ${value && !disabled ? "pr-6" : "pr-1.5"}`}
+      />
+      {value && !disabled && !open ? (
+        <button type="button" title="Clear employee" onClick={() => onPick(null)} className="absolute right-1 top-[5px] rounded p-0.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600">
+          <X className="h-3.5 w-3.5" />
+        </button>
+      ) : null}
+      {value && name ? <div className="truncate px-0.5 pt-0.5 text-[11px] leading-tight text-slate-500" title={name}>{name}</div> : null}
+      {open && box
+        ? createPortal(
+            <ul
+              style={box}
+              onMouseDown={(e) => e.preventDefault()}
+              className="fixed z-[80] w-80 overflow-auto rounded-lg border border-slate-200 bg-white py-1 text-[13px] shadow-xl"
+            >
+              {q.isLoading ? <li className="px-3 py-1.5 text-slate-400">Searching…</li> : null}
+              {q.isError ? <li className="px-3 py-1.5 text-rose-600">Could not load employees</li> : null}
+              {list.map((e, i) => (
+                <li key={e.employee_id}>
+                  <button
+                    type="button"
+                    onMouseEnter={() => setActive(i)}
+                    onClick={() => pick(e)}
+                    className={`block w-full px-3 py-1.5 text-left ${i === active ? "bg-teal-50" : ""} ${String(e.employee_id) === String(value) ? "font-semibold text-teal-700" : "text-slate-800"}`}
+                  >
+                    <span className="tabular-nums">{e.employee_id}</span> — {e.employee_name}
+                    <small className="block text-[11px] font-normal text-slate-400">
+                      {[e.designation, e.line_name].filter(Boolean).join(" · ")}
+                    </small>
+                  </button>
+                </li>
+              ))}
+              {!q.isLoading && !q.isError && !list.length ? (
+                <li className="px-3 py-1.5 text-slate-400">No employee found</li>
+              ) : null}
+            </ul>,
+            document.body
+          )
+        : null}
+    </div>
   );
 }
 
