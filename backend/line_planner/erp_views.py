@@ -12,7 +12,7 @@ from django.utils import timezone
 from rest_framework.decorators import api_view
 from rest_framework.response import Response
 
-from line_planner import erp_bulletin, erp_data, layout_store
+from line_planner import erp_bulletin, erp_data, layout_store, machine_types
 from line_planner.balancer import balance_line
 
 
@@ -59,7 +59,12 @@ def erp_machines_view(request):
     if not line_no:
         return Response({"detail": "line_no is required."}, status=400)
     machines = erp_data.line_machines(line_no, _i(p.get("floor")))
-    return Response({"count": len(machines), "results": machines})
+    out = {"count": len(machines), "results": machines}
+    # ?types=S/N|4TOL — how many of these machines can serve each wanted type
+    types = [t for t in (p.get("types") or "").split("|") if t.strip()]
+    if types:
+        out["available_by_type"] = machine_types.availability(types, machines)
+    return Response(out)
 
 
 @api_view(["GET"])
@@ -131,6 +136,7 @@ def erp_generate_view(request):
         assigned = erp_data.assign_machines(line_no, operators, floor)
         operators = assigned["stations"]
         result["transfers"] = assigned["transfers"]
+        result["assign_summary"] = assigned["summary"]
     result["operators"] = operators
     return Response(result)
 
@@ -150,7 +156,8 @@ def erp_assign_view(request):
     if not line_no or not isinstance(slots, list):
         return Response({"detail": "line_no and operators[] are required."}, status=400)
     res = erp_data.assign_machines(line_no, slots, _i(d.get("floor")))
-    return Response({"operators": res["stations"], "stations": res["stations"], "transfers": res["transfers"]})
+    return Response({"operators": res["stations"], "stations": res["stations"],
+                     "transfers": res["transfers"], "summary": res["summary"]})
 
 
 @api_view(["POST"])
