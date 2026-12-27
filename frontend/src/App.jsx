@@ -19,6 +19,7 @@ import DailyNptList from "./pages/DailyNptList";
 import SewingLineDashboard from "./pages/SewingLineDashboard";
 import SewingTvBoard from "./pages/SewingTvBoard";
 import QualityCheck from "./pages/QualityCheck";
+import QualityDashboard from "./pages/QualityDashboard";
 import Login from "./pages/Login";
 import OperationBulletinPage from "./pages/OperationBulletinPage";
 
@@ -45,6 +46,7 @@ export default function App() {
             <Route path="sewing-tv" element={<SewingTvBoard />} />
             <Route path="camera" element={<CameraMonitor />} />
             <Route path="quality-check" element={<QualityCheck />} />
+            <Route path="quality-dashboard" element={<QualityDashboard />} />
             <Route path="reports" element={<Reports />} />
             <Route path="settings" element={<Settings />} />
           </Route>

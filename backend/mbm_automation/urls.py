@@ -19,6 +19,7 @@ from mbm_automation.line_dashboard_views import (
     TargetOutputReportView,
 )
 from mbm_automation.production_summary import MachineProductionSummaryView
+from mbm_automation.quality_dashboard import QualityDashboardView
 from mbm_automation.quality_views import (
     QualityBundleView,
     QualityCheckView,
@@ -130,5 +131,6 @@ urlpatterns = [
         "quality/defect_types/",
         QualityDefectTypesView.as_view(),
     ),
+    path("quality/dashboard/", QualityDashboardView.as_view()),
     path("", include(router.urls)),
 ]
