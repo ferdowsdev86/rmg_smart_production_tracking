@@ -7,6 +7,7 @@ import {
   AlertTriangle,
   ArrowLeft,
   BadgeCheck,
+  ChevronDown,
   ClipboardCheck,
   FileBarChart,
   Info,
@@ -76,6 +77,7 @@ export default function QualityDashboard() {
   const unitId = useAuthStore((s) => s.unitId);
   const [date, setDate] = useState(today());
   const [line, setLine] = useState("all");
+  const [causePick, setCausePick] = useState(null); // 4M group opened in "Where the cause sits"
 
   const q = useQuery({
     queryKey: ["quality-dashboard", String(unitId), date, line],
@@ -183,8 +185,8 @@ export default function QualityDashboard() {
           <HourlyPanel D={D} />
 
           <div className="grid gap-3 xl:grid-cols-3">
-            <div className="xl:col-span-2"><DefectPareto D={D} /></div>
-            <CauseSplit D={D} />
+            <div className="xl:col-span-2"><DefectPareto D={D} picked={causePick} /></div>
+            <CauseSplit D={D} picked={causePick} onPick={setCausePick} />
           </div>
 
           <DefectMatrix D={D} />
@@ -321,8 +323,10 @@ function HourRow({ label, H, cell, cls, bold }) {
 
 // ------------------------------------------------------------------ defects
 
-function DefectPareto({ D }) {
+function DefectPareto({ D, picked }) {
   const types = D.defect_types;
+  // a cause group opened on the right keeps its defect types and fades the rest
+  const focus = picked && types.some((t) => t.category === picked) ? picked : null;
   const max = Math.max(...types.map((t) => t.qty), 1);
   return (
     <Panel title="Defects — which types make most of the problem" right={<span className="text-[11px] text-slate-500">Largest first · running total on the right</span>}>
@@ -346,7 +350,7 @@ function DefectPareto({ D }) {
                 const vital = t.cum_pct - t.share_pct < 80;
                 const up = t.prev_per_100 > 0 && t.per_100 > t.prev_per_100 * 1.3;
                 return (
-                  <tr key={`${t.sl}-${t.code}`} title={`Usual cause: ${t.cause}. First step: ${t.action}.`}>
+                  <tr key={`${t.sl}-${t.code}`} title={`Usual cause: ${t.cause}. First step: ${t.action}.`} className={focus && t.category !== focus ? "opacity-35" : ""}>
                     <td className="px-2 py-1.5">
                       <span className="mr-1.5 rounded bg-slate-100 px-1 py-0.5 text-[10px] font-semibold text-slate-600">{t.code || "—"}</span>
                       <span className={vital ? "font-semibold text-slate-900" : "text-slate-700"}>{t.name}</span>
@@ -377,38 +381,105 @@ function DefectPareto({ D }) {
   );
 }
 
-function CauseSplit({ D }) {
+function CauseSplit({ D, picked, onPick }) {
   const rows = D.cause_split.filter((c) => c.qty > 0);
   const total = rows.reduce((a, c) => a + c.qty, 0);
+  const open = rows.some((c) => c.category === picked) ? picked : null;
+  const toggle = (cat) => onPick(open === cat ? null : cat);
   return (
-    <Panel title="Where the cause sits (4M)">
+    <Panel title="Where the cause sits (4M)" right={<span className="text-[11px] text-slate-500">Click a group to see its defects</span>}>
       {!total ? (
         <p className="py-4 text-center text-sm text-slate-500">No defect type recorded.</p>
       ) : (
         <>
           <div className="flex h-5 w-full gap-0.5 overflow-hidden rounded">
             {rows.map((c) => (
-              <div key={c.category} title={`${c.label}: ${c.qty} (${pct(c.share_pct, 0)})`} style={{ width: `${c.share_pct}%`, background: CAUSE[c.category].color }} />
+              <button
+                key={c.category}
+                type="button"
+                onClick={() => toggle(c.category)}
+                aria-label={`${c.label}: ${c.qty} defects, ${pct(c.share_pct, 0)}`}
+                title={`${c.label}: ${c.qty} (${pct(c.share_pct, 0)})`}
+                className={`h-full transition-opacity ${open && open !== c.category ? "opacity-30" : ""}`}
+                style={{ width: `${c.share_pct}%`, background: CAUSE[c.category].color }}
+              />
             ))}
           </div>
-          <ul className="mt-2 space-y-1.5">
-            {D.cause_split.map((c) => (
-              <li key={c.category} className="flex items-center gap-2 text-[12px]">
-                <span className="h-2.5 w-2.5 shrink-0 rounded-sm" style={{ background: CAUSE[c.category].color }} />
-                <span className="flex-1 text-slate-700">
-                  <span className="font-semibold text-slate-900">{c.label}</span>
-                  <span className="block text-[10px] text-slate-500">Owner: {c.owner}</span>
-                </span>
-                <span className="tabular-nums text-slate-500">{c.qty}</span>
-                <span className="w-10 text-right font-bold tabular-nums text-slate-900">{pct(c.share_pct, 0)}</span>
-              </li>
-            ))}
+          <ul className="mt-2 space-y-1">
+            {D.cause_split.map((c) => {
+              const isOpen = open === c.category;
+              const head = (
+                <>
+                  <span className="h-2.5 w-2.5 shrink-0 rounded-sm" style={{ background: CAUSE[c.category].color }} />
+                  <span className="flex-1 text-slate-700">
+                    <span className="font-semibold text-slate-900">{c.label}</span>
+                    <span className="block text-[10px] text-slate-500">Owner: {c.owner}</span>
+                  </span>
+                  <span className="tabular-nums text-slate-500">{c.qty}</span>
+                  <span className="w-10 text-right font-bold tabular-nums text-slate-900">{pct(c.share_pct, 0)}</span>
+                </>
+              );
+              return (
+                <li key={c.category} className={`rounded-lg ${isOpen ? "bg-slate-50 ring-1 ring-slate-200" : ""}`}>
+                  {c.qty ? (
+                    <button
+                      type="button"
+                      onClick={() => toggle(c.category)}
+                      aria-expanded={isOpen}
+                      className="flex w-full items-center gap-2 rounded-lg px-1.5 py-1 text-left text-[12px] hover:bg-slate-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+                    >
+                      {head}
+                      <ChevronDown className={`h-4 w-4 shrink-0 text-slate-400 transition-transform ${isOpen ? "rotate-180" : ""}`} />
+                    </button>
+                  ) : (
+                    <div className="flex items-center gap-2 px-1.5 py-1 text-[12px] opacity-60">
+                      {head}
+                      <span className="h-4 w-4 shrink-0" />
+                    </div>
+                  )}
+                  {isOpen ? <CauseDefects D={D} c={c} /> : null}
+                </li>
+              );
+            })}
           </ul>
           {D.untyped_defects ? <p className="mt-2 text-[11px] text-amber-700">{D.untyped_defects} defects were saved without a defect type and are not in this split.</p> : null}
           <p className="mt-2 text-[11px] text-slate-500">Each defect type is placed in the group that usually causes it (standard sewing-defect reference).</p>
         </>
       )}
     </Panel>
+  );
+}
+
+// The defect types behind one 4M group: how many, their share of the group,
+// what usually causes each and the first step to take.
+function CauseDefects({ D, c }) {
+  const types = D.defect_types.filter((t) => t.category === c.category);
+  const max = Math.max(...types.map((t) => t.qty), 1);
+  return (
+    <div className="border-t border-slate-200 px-2 pb-2 pt-1.5">
+      <p className="text-[11px] text-slate-600">
+        <b className="text-slate-900">{types.length}</b> defect type{types.length === 1 ? "" : "s"} · <b className="text-slate-900">{c.qty}</b> defects · % is the share inside this group
+      </p>
+      <ul className="mt-1.5 space-y-2">
+        {types.map((t) => (
+          <li key={`${t.sl}-${t.code}`} className="text-[12px]">
+            <div className="flex items-center gap-2">
+              <span className="shrink-0 rounded bg-white px-1 py-0.5 text-[10px] font-semibold text-slate-600 ring-1 ring-slate-200">{t.code || "—"}</span>
+              <span className="min-w-0 flex-1 font-semibold text-slate-900">{t.name}</span>
+              <span className="tabular-nums font-semibold text-slate-900">{t.qty}</span>
+              <span className="w-9 text-right tabular-nums text-slate-500">{pct((t.qty / c.qty) * 100, 0)}</span>
+            </div>
+            <div className="mt-1 h-1.5 rounded bg-slate-200">
+              <div className="h-1.5 rounded" style={{ width: `${(t.qty / max) * 100}%`, background: CAUSE[c.category].color }} />
+            </div>
+            <p className="mt-1 text-[11px] leading-snug text-slate-600">
+              <span className="font-semibold text-slate-700">Usual cause:</span> {t.cause}.{" "}
+              <span className="font-semibold text-slate-700">First step:</span> {t.action}.
+            </p>
+          </li>
+        ))}
+      </ul>
+    </div>
   );
 }
 
