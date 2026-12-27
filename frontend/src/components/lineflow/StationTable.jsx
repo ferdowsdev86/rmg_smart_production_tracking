@@ -29,10 +29,11 @@ export default function StationTable({ stations, mapped, onSelect }) {
         mapped && { key: "efficiency", label: "Eff %", get: (s) => s.efficiency, num: true },
         { key: "pieces", label: "Today", get: (s) => s.pieces, num: true },
         { key: "bundles", label: "Bundles", get: (s) => s.bundles, num: true },
-        { key: "queue", label: "Waiting", get: (s) => s.queue?.bundles ?? 0, num: true },
+        { key: "queue", label: "WIP bdl", get: (s) => s.wip?.bundles ?? 0, num: true },
+        { key: "wip_pcs", label: "WIP pcs", get: (s) => s.wip?.pieces ?? 0, num: true },
         { key: "last", label: "Last bundle", get: (s) => s.last_scan_at || "" },
         { key: "idle", label: "Idle min", get: (s) => (s.logged_in ? s.idle_min : null), num: true },
-        { key: "npt", label: "Lost min", get: (s) => s.npt_minutes || 0, num: true },
+        { key: "npt", label: "NPT min", get: (s) => s.npt_minutes || 0, num: true },
         { key: "defects", label: "Defects", get: (s) => s.defects || 0, num: true },
         { key: "risk", label: "Next hour", get: (s) => (judged(s) ? RISK_ORDER[s.forecast?.risk] ?? 9 : 9) },
         { key: "frate", label: "≈Pcs/hr next", get: (s) => (judged(s) ? s.forecast?.rate : null), num: true },
@@ -81,7 +82,7 @@ export default function StationTable({ stations, mapped, onSelect }) {
       case "smv":
         return s.slot?.smv ? s.slot.smv.toFixed(2) : "—";
       case "queue":
-        return s.queue?.bundles ? `≈${s.queue.bundles}` : "0";
+        return s.wip?.bundles ?? 0;
       case "frate":
         return judged(s) ? `≈${fmt(s.forecast?.rate)}` : "—";
       default: {

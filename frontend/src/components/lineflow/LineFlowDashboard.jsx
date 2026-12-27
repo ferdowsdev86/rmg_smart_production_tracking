@@ -2,10 +2,8 @@ import { useMemo, useState } from "react";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import {
   AlertTriangle,
-  CheckCircle2,
   Clock,
   Info,
-  Lightbulb,
   Package,
   Radio,
   Wrench,
@@ -15,7 +13,7 @@ import {
 import api from "../../lib/api";
 import { CardSkeleton } from "../LoadingSkeleton";
 import HourlyBars from "./HourlyBars";
-import StationDetail, { ReasonList, RiskChip, StatusChip } from "./StationDetail";
+import StationDetail, { RiskChip, StatusChip } from "./StationDetail";
 import StationTable from "./StationTable";
 import { RISK, STATUS, fmt, machineLabel, riskOf, stationTitle, statusOf } from "./flowTheme";
 
@@ -26,16 +24,6 @@ const LINE_STATE = {
   ended: { label: "Shift is over — this is how the day ended", tone: "bg-slate-50 border-slate-200", dot: "bg-slate-400" },
   no_data: { label: "No machine data for this day", tone: "bg-slate-50 border-slate-200", dot: "bg-slate-400" },
 };
-
-function Kpi({ label, value, sub, tone }) {
-  return (
-    <div className="rounded-2xl border border-slate-100 bg-white px-4 py-3 shadow-card">
-      <div className="text-xs text-slate-500">{label}</div>
-      <div className="mt-0.5 text-2xl font-semibold text-slate-900 tabular-nums">{value}</div>
-      {sub ? <div className={`mt-0.5 text-xs tabular-nums ${tone || "text-slate-600"}`}>{sub}</div> : null}
-    </div>
-  );
-}
 
 function Card({ title, right, children, className = "" }) {
   return (
@@ -71,29 +59,6 @@ function Segmented({ value, onChange, options }) {
   );
 }
 
-/** The few facts a supervisor wants beside a named station. */
-function StationFacts({ s }) {
-  const facts = [
-    s.slot ? ["Position", `${s.slot.slot_no} · ${s.slot.machine_type || "—"}`] : null,
-    s.slot?.smv ? ["SMV", s.slot.smv.toFixed(2)] : null,
-    ["Today", `${s.pieces} pcs`],
-    ["Last bundle", s.last_scan_at || "—"],
-    ["Waiting", s.queue?.bundles ? `≈${s.queue.bundles} bundles` : "none"],
-    s.efficiency != null ? ["Efficiency", `${s.efficiency}%`] : null,
-    s.npt_minutes ? ["Lost", `${s.npt_minutes} min`] : null,
-  ].filter(Boolean);
-  return (
-    <dl className="flex flex-wrap gap-x-4 gap-y-1 text-xs">
-      {facts.map(([k, v]) => (
-        <div key={k} className="flex gap-1">
-          <dt className="text-slate-500">{k}</dt>
-          <dd className="font-medium text-slate-800 tabular-nums">{v}</dd>
-        </div>
-      ))}
-    </dl>
-  );
-}
-
 function PaceBar({ rate, need, fill }) {
   if (!need) return <div className="h-1.5 rounded-full bg-slate-200/70" />;
   const pct = Math.max(0, Math.min(100, ((rate || 0) / need) * 100));
@@ -104,17 +69,28 @@ function PaceBar({ rate, need, fill }) {
   );
 }
 
-/** One station on the line map. `detail` adds the operator, today's pieces
- *  and the last bundle to the box. */
+/** A label and its figure on a station card. */
+function TileRow({ label, children, title }) {
+  return (
+    <div className="flex items-baseline justify-between gap-2" title={title}>
+      <dt className="shrink-0 text-slate-500">{label}</dt>
+      <dd className="min-w-0 truncate text-right font-semibold text-slate-900">{children}</dd>
+    </div>
+  );
+}
+
+/** One station on the line map. `detail` adds the operator and the four
+ *  figures a supervisor asks for: hour target, achieved, WIP and NPT. */
 function StationTile({ s, mode, link, dim, mapped, detail, onSelect }) {
   const next = mode === "next";
   const judged = s.status !== "off" && s.status !== "unmeasured";
   const look = next && judged ? riskOf(s) : statusOf(s);
   const Icon = look.icon;
   const rate = next ? s.forecast?.rate : s.rate_now;
-  const queue = next ? null : s.queue?.bundles;
+  const wip = s.wip || { bundles: 0, pieces: 0 };
   const title = stationTitle(s);
   const pct = judged && s.need ? Math.round(((rate || 0) / s.need) * 100) : null;
+  const nptMin = s.npt_minutes || 0;
   return (
     <button
       type="button"
@@ -129,25 +105,28 @@ function StationTile({ s, mode, link, dim, mapped, detail, onSelect }) {
           {link === "feeder" ? "feeds it" : "gets from it"}
         </span>
       ) : null}
-      <span className="absolute -right-1.5 -top-2 flex gap-1">
-        {s.npt && !next ? (
-          <span
-            className="inline-flex items-center gap-0.5 rounded-full border border-red-300 bg-white px-1.5 text-[10px] font-semibold text-slate-800 shadow-sm"
-            title={`${s.npt.category} stoppage open since ${s.npt.since}`}
-          >
-            <Wrench className="h-2.5 w-2.5 text-red-600" aria-hidden />
-            {s.npt.minutes}m
-          </span>
-        ) : null}
-        {queue >= 2 ? (
-          <span
-            className="inline-flex items-center gap-0.5 rounded-full border border-slate-300 bg-white px-1.5 text-[10px] font-semibold text-slate-800 shadow-sm"
-            title={`≈${queue} bundles waiting in front`}
-          >
-            <Package className="h-2.5 w-2.5" aria-hidden />≈{queue}
-          </span>
-        ) : null}
-      </span>
+      {!detail ? (
+        <span className="absolute -right-1.5 -top-2 flex gap-1">
+          {s.npt && !next ? (
+            <span
+              className="inline-flex items-center gap-0.5 rounded-full border border-red-300 bg-white px-1.5 text-[10px] font-semibold text-slate-800 shadow-sm"
+              title={`${s.npt.category} stoppage open since ${s.npt.since}`}
+            >
+              <Wrench className="h-2.5 w-2.5 text-red-600" aria-hidden />
+              {s.npt.minutes}m
+            </span>
+          ) : null}
+          {wip.bundles >= 1 ? (
+            <span
+              className="inline-flex items-center gap-0.5 rounded-full border border-slate-300 bg-white px-1.5 text-[10px] font-semibold text-slate-800 shadow-sm"
+              title={`WIP: ${wip.bundles} bundles · ${wip.pieces} pcs`}
+            >
+              <Package className="h-2.5 w-2.5" aria-hidden />
+              {wip.bundles}
+            </span>
+          ) : null}
+        </span>
+      ) : null}
       <div className="flex items-center gap-1">
         <Icon className={`h-3.5 w-3.5 shrink-0 ${look.ink}`} aria-hidden />
         {mapped && s.slot ? (
@@ -156,6 +135,9 @@ function StationTile({ s, mode, link, dim, mapped, detail, onSelect }) {
           </span>
         ) : null}
         <span className="truncate text-xs font-semibold text-slate-900 tabular-nums">{s.machine_no}</span>
+        {!next && s.forecast?.is_new ? (
+          <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-orange-600" aria-label="At risk in the next hour" />
+        ) : null}
         {mapped && detail && s.slot?.machine_type ? (
           <span className="ml-auto shrink-0 text-[10px] font-medium text-slate-500">{s.slot.machine_type}</span>
         ) : null}
@@ -167,23 +149,57 @@ function StationTile({ s, mode, link, dim, mapped, detail, onSelect }) {
           {s.operator && !s.logged_in ? <span className="text-slate-400"> (out)</span> : null}
         </div>
       ) : null}
-      <div className="mt-0.5 flex items-center text-[11px] leading-tight text-slate-700 tabular-nums">
-        {!next && s.forecast?.is_new ? (
-          <AlertTriangle
-            className="order-last ml-auto h-3.5 w-3.5 shrink-0 text-orange-600"
-            aria-label="At risk in the next hour"
-          />
-        ) : null}
-        {judged ? (
-          <span>
-            <span className="font-semibold text-slate-900">{next ? `≈${fmt(rate, 0)}` : fmt(rate, 0)}</span>
-            {s.need ? <span className="text-slate-500"> / {s.need}</span> : null}
-            {detail && pct != null ? <span className="text-slate-500"> · {pct}%</span> : null}
-          </span>
-        ) : (
-          <span className="text-slate-500">{statusOf(s).label}</span>
-        )}
-      </div>
+      {detail ? (
+        <dl className="mt-1 space-y-0.5 border-t border-slate-900/10 pt-1 text-[11px] leading-tight tabular-nums">
+          <TileRow label="Hour target">{s.need ? fmt(s.need, 0) : "—"}</TileRow>
+          <TileRow
+            label={next ? "Expected" : "Achieved"}
+            title={next ? "Pieces expected in the next hour" : "Pieces passed in the last hour of work"}
+          >
+            {judged ? (
+              <>
+                {next ? `≈${fmt(rate, 0)}` : fmt(rate, 0)}
+                {pct != null ? <span className="font-normal text-slate-500"> · {pct}%</span> : null}
+              </>
+            ) : (
+              <span className="font-normal text-slate-500">{statusOf(s).label}</span>
+            )}
+          </TileRow>
+          <TileRow label="WIP" title="Bundles the station before has passed today that this station has not passed yet">
+            {wip.bundles ? (
+              <>
+                {wip.bundles} bdl<span className="font-normal text-slate-500"> · {wip.pieces} pcs</span>
+              </>
+            ) : (
+              "0"
+            )}
+          </TileRow>
+          <TileRow
+            label="NPT"
+            title={s.npt ? `${s.npt.category} stoppage open since ${s.npt.since}` : "Minutes lost to stoppage calls today"}
+          >
+            {s.npt ? (
+              <span className="inline-flex items-center gap-0.5 text-red-700">
+                <Wrench className="h-3 w-3" aria-hidden />
+                {nptMin} min · open
+              </span>
+            ) : (
+              `${nptMin} min`
+            )}
+          </TileRow>
+        </dl>
+      ) : (
+        <div className="mt-0.5 text-[11px] leading-tight text-slate-700 tabular-nums">
+          {judged ? (
+            <span>
+              <span className="font-semibold text-slate-900">{next ? `≈${fmt(rate, 0)}` : fmt(rate, 0)}</span>
+              {s.need ? <span className="text-slate-500"> / {s.need}</span> : null}
+            </span>
+          ) : (
+            <span className="text-slate-500">{statusOf(s).label}</span>
+          )}
+        </div>
+      )}
       <div className="mt-1">
         <PaceBar rate={judged ? rate : 0} need={s.need} fill={next && judged ? "bg-slate-500" : statusOf(s).fill} />
       </div>
@@ -197,7 +213,7 @@ function StationTile({ s, mode, link, dim, mapped, detail, onSelect }) {
   );
 }
 
-function Legend({ mode }) {
+function Legend({ mode, detail }) {
   const items =
     mode === "next"
       ? ["high", "medium", "low", "none"].map((k) => RISK[k])
@@ -213,10 +229,10 @@ function Legend({ mode }) {
           </span>
         );
       })}
-      {mode !== "next" ? (
+      {mode !== "next" && !detail ? (
         <span className="inline-flex items-center gap-1">
           <Package className="h-3.5 w-3.5 text-slate-500" aria-hidden />
-          ≈ bundles waiting
+          WIP bundles
         </span>
       ) : null}
       {mode !== "next" ? (
@@ -297,10 +313,8 @@ export default function LineFlowDashboard({ line, logDate, isToday, enabled }) {
   const stations = data?.stations ?? [];
   const byNo = useMemo(() => Object.fromEntries(stations.map((s) => [s.machine_no, s])), [stations]);
   const selected = selectedNo != null ? byNo[selectedNo] : null;
-  const bottleneck = data?.bottleneck != null ? byNo[data.bottleneck] : null;
   const attentionNow = (data?.attention_now ?? []).map((n) => byNo[n]).filter(Boolean);
   const attentionNext = (data?.attention_next ?? []).map((n) => byNo[n]).filter(Boolean);
-  const nextTop = attentionNext[0] || null;
 
   const links = useMemo(() => {
     if (!selected) return null;
@@ -323,11 +337,7 @@ export default function LineFlowDashboard({ line, logDate, isToday, enabled }) {
   if (isLoading && !data) {
     return (
       <div className="space-y-4">
-        <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-          {Array.from({ length: 4 }).map((_, i) => (
-            <CardSkeleton key={i} />
-          ))}
-        </div>
+        <CardSkeleton />
         <CardSkeleton />
       </div>
     );
@@ -354,7 +364,6 @@ export default function LineFlowDashboard({ line, logDate, isToday, enabled }) {
   const judging = data.line_state === "running" || data.line_state === "idle";
   const mapped = stations.some((s) => s.slot);
   const rows = ["A", "B"].map((r) => stations.filter((s) => s.row === r));
-  const gapTone = k.gap == null ? "" : k.gap < 0 ? "text-red-700" : "text-emerald-700";
 
   return (
     <div className="space-y-4">
@@ -412,196 +421,6 @@ export default function LineFlowDashboard({ line, logDate, isToday, enabled }) {
         </p>
       ) : null}
 
-      {data.layout && mapped ? (
-        <div className="rounded-2xl border border-slate-100 bg-white px-4 py-3 shadow-card">
-          <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-            <h2 className="text-sm font-semibold text-slate-900">Line layout in use</h2>
-            <span className="text-sm text-slate-700">
-              {data.layout.style_no}
-              {data.layout.buyer_name ? ` · ${data.layout.buyer_name}` : ""}
-            </span>
-            <span className="text-xs text-slate-500">
-              {data.layout.chosen_by === "selected" ? "picked by you" : "matched to the running style"}
-              {data.layout.layout_date ? ` · saved for ${data.layout.layout_date}` : ""}
-            </span>
-          </div>
-          <dl className="mt-2 grid grid-cols-2 gap-x-4 gap-y-2 text-sm sm:grid-cols-4 lg:grid-cols-8">
-            {[
-              ["Total SMV", fmt(data.layout.total_smv)],
-              ["Planned operators", fmt(data.layout.manpower)],
-              ["At machines now", k.operators_present],
-              ["Positions with machine", `${data.layout.assigned} / ${data.layout.slots}`],
-              ["Plan target", data.layout.target_per_hour ? `${data.layout.target_per_hour}/hr` : "—"],
-              ["Today's target", data.target?.per_hour ? `${data.target.per_hour}/hr` : "—"],
-              ["Takt time", data.layout.takt_min ? `${(data.layout.takt_min * 60).toFixed(0)} sec` : "—"],
-              [
-                "Plan efficiency · balance",
-                `${fmt(data.layout.plan_efficiency)}% · ${data.layout.balance_pct != null ? `${data.layout.balance_pct}%` : "—"}`,
-              ],
-            ].map(([label, value]) => (
-              <div key={label}>
-                <dt className="text-xs text-slate-500">{label}</dt>
-                <dd className="font-semibold text-slate-900 tabular-nums">{value}</dd>
-              </div>
-            ))}
-          </dl>
-        </div>
-      ) : null}
-
-      {/* numbers */}
-      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-        <Kpi
-          label="Output so far"
-          value={k.produced}
-          sub={
-            k.target_to_now != null
-              ? `${k.gap > 0 ? "+" : ""}${k.gap} against ${k.target_to_now} due by now`
-              : `from ${k.output_source}`
-          }
-          tone={gapTone}
-        />
-        <Kpi
-          label="Last 60 minutes"
-          value={`${fmt(k.output_now)} pcs`}
-          sub={`${data.target?.per_hour ? `target ${data.target.per_hour}/hr` : "no hourly target"}${
-            k.output_prev != null ? ` · hour before ${k.output_prev}` : ""
-          }`}
-        />
-        <Kpi
-          label="Next hour (forecast)"
-          value={judging ? `≈${fmt(k.forecast_next_hour)} pcs` : "—"}
-          sub={
-            data.target?.day
-              ? `day heading to ≈${k.projected_eod} of ${data.target.day}`
-              : `day heading to ≈${k.projected_eod}`
-          }
-        />
-        <Kpi
-          label="Stations in trouble"
-          value={k.stations.stopped + k.stations.slow}
-          sub={`${k.stations.stopped} stopped · ${k.stations.slow} slow · ${k.stations.starved} waiting for work`}
-        />
-        <Kpi
-          label="Operators at machines"
-          value={k.operators_present}
-          sub={`${data.layout?.manpower ? `${data.layout.manpower} planned · ` : ""}${k.stations.total} machines · ${k.stations.off} off`}
-        />
-        <Kpi
-          label="Bundles waiting between stations"
-          value={`≈${k.waiting_bundles}`}
-          sub={`≈${k.waiting_pieces} pcs (estimate)`}
-        />
-        <Kpi
-          label="Stoppage calls open"
-          value={k.npt_open}
-          sub={`${k.npt_minutes} min lost to stoppages today`}
-        />
-        <Kpi
-          label="Line efficiency now"
-          value={k.efficiency_now != null ? `${k.efficiency_now}%` : "—"}
-          sub={
-            data.plan?.total_smv || data.layout?.total_smv
-              ? `SMV ${data.layout?.total_smv || data.plan.total_smv}${
-                  data.plan?.efficiency ? ` · planned ${data.plan.efficiency}%` : ""
-                }`
-              : "needs the style's SMV"
-          }
-        />
-      </div>
-
-      {/* the two answers */}
-      <div className="grid gap-4 lg:grid-cols-2">
-        <Card
-          title="Bottleneck now"
-          className={bottleneck ? "border-l-4 border-l-red-500" : ""}
-          right={bottleneck ? <StatusChip station={bottleneck} /> : null}
-        >
-          {bottleneck ? (
-            <div className="space-y-3">
-              <button type="button" onClick={() => setSelectedNo(bottleneck.machine_no)} className="block w-full text-left">
-                <div className="flex flex-wrap items-baseline gap-x-3">
-                  <span className="text-3xl font-semibold text-slate-900 tabular-nums">{machineLabel(bottleneck.machine_no)}</span>
-                  <span className="text-sm text-slate-600 tabular-nums">
-                    {bottleneck.rate_now} of {fmt(bottleneck.need)} pcs/hr
-                    {bottleneck.queue?.bundles ? ` · ≈${bottleneck.queue.bundles} bundles waiting` : ""}
-                  </span>
-                </div>
-                <div className="truncate text-sm text-slate-600">
-                  {[stationTitle(bottleneck), bottleneck.operator?.name].filter(Boolean).join(" · ") || "No operator"}
-                </div>
-              </button>
-              <StationFacts s={bottleneck} />
-              <div>
-                <div className="mb-1 text-xs font-semibold uppercase tracking-wide text-slate-500">Why</div>
-                <ReasonList reasons={bottleneck.reasons} />
-              </div>
-              {bottleneck.action ? (
-                <div className="flex gap-2 rounded-xl border border-blue-200 bg-blue-50 px-3 py-2.5 text-sm text-slate-900">
-                  <Lightbulb className="mt-0.5 h-4 w-4 shrink-0 text-blue-600" aria-hidden />
-                  <span>
-                    <span className="font-semibold">What to do: </span>
-                    {bottleneck.action}
-                  </span>
-                </div>
-              ) : null}
-            </div>
-          ) : (
-            <p className="flex items-start gap-2 text-sm text-slate-700">
-              <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" aria-hidden />
-              {judging
-                ? "No station is holding the line right now."
-                : "Stations are not judged while the line is not running."}
-            </p>
-          )}
-        </Card>
-
-        <Card
-          title="Next hour — where trouble is coming"
-          className={nextTop ? "border-l-4 border-l-orange-400" : ""}
-          right={nextTop ? <RiskChip station={nextTop} /> : null}
-        >
-          {nextTop ? (
-            <div className="space-y-3">
-              <button type="button" onClick={() => setSelectedNo(nextTop.machine_no)} className="block w-full text-left">
-                <div className="flex flex-wrap items-baseline gap-x-3">
-                  <span className="text-3xl font-semibold text-slate-900 tabular-nums">{machineLabel(nextTop.machine_no)}</span>
-                  <span className="text-sm text-slate-600 tabular-nums">
-                    heading to ≈{fmt(nextTop.forecast.rate)} of {fmt(nextTop.need)} pcs/hr
-                  </span>
-                </div>
-                <div className="truncate text-sm text-slate-600">
-                  {[stationTitle(nextTop), nextTop.operator?.name].filter(Boolean).join(" · ")}
-                  {nextTop.forecast.is_new
-                    ? " · fine now, at risk next"
-                    : nextTop.status === "starved"
-                      ? " · already waiting for work"
-                      : " · already in trouble, will continue"}
-                </div>
-              </button>
-              <StationFacts s={nextTop} />
-              <div>
-                <div className="mb-1 text-xs font-semibold uppercase tracking-wide text-slate-500">Why</div>
-                <ReasonList reasons={nextTop.forecast.reasons} />
-              </div>
-              {nextTop.action ? (
-                <div className="flex gap-2 rounded-xl border border-blue-200 bg-blue-50 px-3 py-2.5 text-sm text-slate-900">
-                  <Lightbulb className="mt-0.5 h-4 w-4 shrink-0 text-blue-600" aria-hidden />
-                  <span>
-                    <span className="font-semibold">What to do: </span>
-                    {nextTop.action}
-                  </span>
-                </div>
-              ) : null}
-            </div>
-          ) : (
-            <p className="flex items-start gap-2 text-sm text-slate-700">
-              <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" aria-hidden />
-              {judging ? "No new trouble expected in the next hour if work continues like this." : "No forecast while the line is not running."}
-            </p>
-          )}
-        </Card>
-      </div>
-
       {/* the line */}
       <Card
         title="Line map"
@@ -627,7 +446,7 @@ export default function LineFlowDashboard({ line, logDate, isToday, enabled }) {
         }
       >
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-          <Legend mode={mode} />
+          <Legend mode={mode} detail={detail} />
           {data.layouts?.length ? (
             <label className="inline-flex items-center gap-1.5 text-xs text-slate-600">
               Layout
@@ -647,8 +466,13 @@ export default function LineFlowDashboard({ line, logDate, isToday, enabled }) {
           ) : null}
         </div>
         <p className="mb-3 text-xs text-slate-500">
-          Each box is a machine: pieces per hour {mode === "next" ? "expected in the next hour" : "now"} / what it needs
-          {mapped ? " (line target)" : " (its own good pace today)"}. Tap a machine to see why and where its work comes from.
+          Each box is a machine. <b className="font-semibold text-slate-600">Hour target</b> is what it needs each hour
+          {mapped ? " (the line target)" : " (its own good pace today)"};{" "}
+          <b className="font-semibold text-slate-600">{mode === "next" ? "Expected" : "Achieved"}</b> is the pieces{" "}
+          {mode === "next" ? "expected in the next hour" : "it passed in the last hour of work"};{" "}
+          <b className="font-semibold text-slate-600">WIP</b> is the bundles the station before it has passed today that it has not
+          passed yet; <b className="font-semibold text-slate-600">NPT</b> is the minutes lost to stoppage calls today. Tap a machine to
+          see why and where its work comes from.
         </p>
         <div className="space-y-4">
           {rows.map((row, i) =>
@@ -657,7 +481,7 @@ export default function LineFlowDashboard({ line, logDate, isToday, enabled }) {
                 <div className="mb-2 text-[11px] font-semibold uppercase tracking-wide text-slate-500">Row {i === 0 ? "A" : "B"}</div>
                 <div
                   className="grid gap-x-2 gap-y-3"
-                  style={{ gridTemplateColumns: `repeat(auto-fill, minmax(${detail ? 148 : mapped ? 118 : 84}px, 1fr))` }}
+                  style={{ gridTemplateColumns: `repeat(auto-fill, minmax(${detail ? 164 : mapped ? 118 : 84}px, 1fr))` }}
                 >
                   {row.map((s) => (
                     <StationTile
@@ -727,8 +551,8 @@ export default function LineFlowDashboard({ line, logDate, isToday, enabled }) {
       </Card>
 
       <p className="text-right text-xs text-slate-500">
-        {live ? "Updates every 20 seconds" : "Not updating — a past moment is shown"} · pace and waiting bundles come from
-        bundle scans at each machine, so a missed scan can hide work.
+        {live ? "Updates every 20 seconds" : "Not updating — a past moment is shown"} · pace and WIP come from bundle scans at
+        each machine: a bundle the next station does not scan stays in its WIP.
       </p>
 
       <StationDetail
