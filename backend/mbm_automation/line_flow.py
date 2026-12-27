@@ -739,6 +739,7 @@ def _slot_view(slot: dict | None) -> dict | None:
         "operator_count": int(slot.get("operator_count") or 1),
         "machine_type": slot.get("machine_type") or "",
         "operations": [o.get("operation_name") or "" for o in ops],
+        "sub_index": slot.get("sub_index"),
         "part": (ops[0].get("part_name") if ops else "") or "",
         "smv": float(slot.get("smv_total") or 0),
         "row": slot.get("row") or "",
@@ -757,7 +758,9 @@ def _judge_now(s: dict, judging: bool, plan_efficiency: float | None, winding_do
     shortfall = max(0.0, (need - rate) / need) if need else 0.0
 
     s.update(is_bottleneck=False, shortfall=shortfall, stalled=False, absent=False, lost_per_hour=0.0)
-    if not expected:
+    if not expected or (not scanning and s["logged_in"] and not s["npt"]):
+        # no bundle scans here (a helper, an iron table, or scanning skipped):
+        # there is nothing to measure, whatever the layout says
         s.update(status="unmeasured" if s["logged_in"] or s["has_events"] else "off", score=0.0, reasons=[])
         if s["status"] == "unmeasured":
             s["reasons"] = [{"code": "no_scan", "level": "info",
@@ -818,6 +821,8 @@ def _judge_now(s: dict, judging: bool, plan_efficiency: float | None, winding_do
                         "text": f"Pace fell from {_r(s['rate_prev'])} to {_r(rate)} pcs/hr in the last hour."})
 
     slot = s["slot"]
+    if slot and slot["smv"] > 0:
+        s["efficiency"] = rate * slot["smv"] / 60.0 * 100.0
     if slot and slot["smv"] > 0 and s["need_basis"] == "target":
         cap100 = 60.0 / slot["smv"]
         s["capacity_100"] = cap100
@@ -1023,6 +1028,8 @@ def _station_view(s: dict) -> dict:
         "need": _r(s["need"]),
         "need_basis": s["need_basis"],
         "capacity_100": _r(s.get("capacity_100")),
+        "efficiency": _r(s.get("efficiency")),
+        "first_scan_at": s["first_scan_at"],
         "hourly": s["hourly"],
         "cycle_min": _r(s["cycle_min"], 1),
         "idle_min": _r(s["idle_min"]),
@@ -1144,6 +1151,13 @@ def build_line_flow(
             "assigned": len(slots),
             "total_smv": total_smv,
             "takt_min": result.get("takt_time"),
+            "manpower": result.get("manpower_used") or inputs.get("manpower"),
+            "target_per_hour": _r(float(result.get("target_per_hour") or 0)) or None,
+            "day_target": result.get("day_target"),
+            "working_hours": result.get("working_hours"),
+            "balance_pct": result.get("balance_pct"),
+            "planned_bottleneck": result.get("bottleneck_station"),
+            "layout_date": layout.get("layout_date"),
             "plan_efficiency": _r(plan_eff * 100) if plan_eff else None,
         }
 

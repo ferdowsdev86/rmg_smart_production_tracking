@@ -27,7 +27,7 @@ export function StatusChip({ station, className = "" }) {
   const st = statusOf(station);
   const Icon = st.icon;
   return (
-    <span className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium ${st.chip} ${className}`}>
+    <span className={`inline-flex items-center gap-1 whitespace-nowrap rounded-full px-2 py-0.5 text-xs font-medium ${st.chip} ${className}`}>
       <Icon className={`h-3.5 w-3.5 ${st.ink}`} aria-hidden />
       {st.label}
     </span>
@@ -38,7 +38,7 @@ export function RiskChip({ station, className = "" }) {
   const rk = riskOf(station);
   const Icon = rk.icon;
   return (
-    <span className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium ${rk.chip} ${className}`}>
+    <span className={`inline-flex items-center gap-1 whitespace-nowrap rounded-full px-2 py-0.5 text-xs font-medium ${rk.chip} ${className}`}>
       <Icon className={`h-3.5 w-3.5 ${rk.ink}`} aria-hidden />
       {rk.label}
     </span>
@@ -258,6 +258,9 @@ export default function StationDetail({ station: s, data, byNo, onSelect, onClos
                 Position {s.slot.slot_no} · {s.slot.machine_type || "—"} · SMV {s.slot.smv?.toFixed?.(2) ?? s.slot.smv}
                 {s.slot.operator_count > 1 ? ` · ${s.slot.operator_count} operators share it` : ""}
               </div>
+              {s.efficiency != null ? (
+                <div className="text-xs text-slate-500">Working at {s.efficiency}% efficiency on this operation right now.</div>
+              ) : null}
               {s.capacity_100 ? (
                 <div className="text-xs text-slate-500">At 100% efficiency one operator makes {s.capacity_100} pcs/hr.</div>
               ) : null}
