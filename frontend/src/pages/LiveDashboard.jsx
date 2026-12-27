@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
-import { Maximize, Minimize, MonitorPlay, ShieldCheck } from "lucide-react";
+import { Maximize, Minimize, MonitorPlay, Route, ShieldCheck } from "lucide-react";
 
 import api from "../lib/api";
 import { useAuthStore } from "../store/useAuthStore";
@@ -206,6 +206,9 @@ export default function LiveDashboard() {
           <span className="hidden rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-[12px] font-semibold tabular-nums text-slate-700 sm:inline-flex">{clock}</span>
           <Link to="/quality-dashboard" className="inline-flex items-center gap-1 rounded-lg border border-emerald-600 bg-emerald-600 px-2.5 py-1.5 text-[12px] font-semibold text-white hover:bg-emerald-700" title="Quality manager's dashboard: pass vs target, DHU, defects, who and why, action plan">
             <ShieldCheck className="h-3.5 w-3.5" /> Quality Dashboard
+          </Link>
+          <Link to="/sewing-line" className="inline-flex items-center gap-1 rounded-lg border border-blue-600 bg-blue-600 px-2.5 py-1.5 text-[12px] font-semibold text-white hover:bg-blue-700" title="Line monitoring: every machine's hour target, achieved, WIP and NPT, and where the bottleneck is">
+            <Route className="h-3.5 w-3.5" /> Line Monitoring
           </Link>
           <ShareMenu D={D} mach={mach} date={date} view={view} chartRef={chartRef} />
           {tv ? (

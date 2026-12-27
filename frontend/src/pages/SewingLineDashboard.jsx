@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
-import { Calendar, LayoutGrid, RefreshCw, Route } from "lucide-react";
+import { ArrowLeft, Calendar, LayoutGrid, RefreshCw, Route, ShieldCheck } from "lucide-react";
 
 import { CardSkeleton } from "../components/LoadingSkeleton";
 import LineFlowDashboard from "../components/lineflow/LineFlowDashboard";
@@ -73,6 +73,14 @@ export default function SewingLineDashboard() {
     <div className="mx-auto max-w-[min(100%,90rem)] space-y-6 px-1">
       <header className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
         <div>
+          <div className="mb-2 flex flex-wrap items-center gap-1.5">
+            <Link to="/" className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-[12px] font-semibold text-slate-700 hover:bg-slate-50">
+              <ArrowLeft className="h-3.5 w-3.5" aria-hidden /> Floor Dashboard
+            </Link>
+            <Link to="/quality-dashboard" className="inline-flex items-center gap-1 rounded-lg border border-emerald-600 bg-emerald-600 px-2.5 py-1.5 text-[12px] font-semibold text-white hover:bg-emerald-700">
+              <ShieldCheck className="h-3.5 w-3.5" aria-hidden /> Quality Dashboard
+            </Link>
+          </div>
           <h1 className="text-2xl font-semibold text-slate-900">Sewing line dashboard</h1>
           <p className="text-sm text-slate-600 mt-1">
             {cards

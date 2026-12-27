@@ -12,6 +12,7 @@ import {
   FileBarChart,
   Info,
   Printer,
+  Route,
   ShieldCheck,
   UserRound,
   Wrench,
@@ -117,6 +118,9 @@ export default function QualityDashboard() {
       <div className="flex flex-wrap items-center gap-2">
         <Link to="/" className="no-print inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-[12px] font-semibold text-slate-700 hover:bg-slate-50">
           <ArrowLeft className="h-3.5 w-3.5" /> Floor Dashboard
+        </Link>
+        <Link to="/sewing-line" className="no-print inline-flex items-center gap-1 rounded-lg border border-blue-600 bg-blue-600 px-2 py-1.5 text-[12px] font-semibold text-white hover:bg-blue-700" title="Line monitoring: every machine's hour target, achieved, WIP and NPT, and where the bottleneck is">
+          <Route className="h-3.5 w-3.5" /> Line Monitoring
         </Link>
         <h1 className="flex items-center gap-1.5 text-base font-bold leading-tight text-slate-900 sm:text-lg">
           <ShieldCheck className="h-5 w-5 text-primary" /> Quality Dashboard
