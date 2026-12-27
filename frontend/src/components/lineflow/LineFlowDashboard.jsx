@@ -8,6 +8,7 @@ import {
   Lightbulb,
   Package,
   Radio,
+  Wrench,
   RefreshCw,
 } from "lucide-react";
 
@@ -15,6 +16,7 @@ import api from "../../lib/api";
 import { CardSkeleton } from "../LoadingSkeleton";
 import HourlyBars from "./HourlyBars";
 import StationDetail, { ReasonList, RiskChip, StatusChip } from "./StationDetail";
+import StationTable from "./StationTable";
 import { RISK, STATUS, fmt, machineLabel, riskOf, stationTitle, statusOf } from "./flowTheme";
 
 const LINE_STATE = {
@@ -37,7 +39,7 @@ function Kpi({ label, value, sub, tone }) {
 
 function Card({ title, right, children, className = "" }) {
   return (
-    <section className={`rounded-2xl border border-slate-100 bg-white p-4 shadow-card ${className}`}>
+    <section className={`min-w-0 rounded-2xl border border-slate-100 bg-white p-4 shadow-card ${className}`}>
       {title ? (
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
           <h2 className="text-base font-semibold text-slate-900">{title}</h2>
@@ -46,6 +48,49 @@ function Card({ title, right, children, className = "" }) {
       ) : null}
       {children}
     </section>
+  );
+}
+
+function Segmented({ value, onChange, options }) {
+  return (
+    <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5 text-sm">
+      {options.map(([key, label]) => (
+        <button
+          key={key}
+          type="button"
+          onClick={() => onChange(key)}
+          aria-pressed={value === key}
+          className={`whitespace-nowrap rounded-md px-3 py-1 font-medium ${
+            value === key ? "bg-white text-slate-900 shadow-sm" : "text-slate-600 hover:text-slate-900"
+          }`}
+        >
+          {label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+/** The few facts a supervisor wants beside a named station. */
+function StationFacts({ s }) {
+  const facts = [
+    s.slot ? ["Position", `${s.slot.slot_no} · ${s.slot.machine_type || "—"}`] : null,
+    s.slot?.smv ? ["SMV", s.slot.smv.toFixed(2)] : null,
+    ["Today", `${s.pieces} pcs`],
+    ["Last bundle", s.last_scan_at || "—"],
+    ["Waiting", s.queue?.bundles ? `≈${s.queue.bundles} bundles` : "none"],
+    s.efficiency != null ? ["Efficiency", `${s.efficiency}%`] : null,
+    s.npt_minutes ? ["Lost", `${s.npt_minutes} min`] : null,
+  ].filter(Boolean);
+  return (
+    <dl className="flex flex-wrap gap-x-4 gap-y-1 text-xs">
+      {facts.map(([k, v]) => (
+        <div key={k} className="flex gap-1">
+          <dt className="text-slate-500">{k}</dt>
+          <dd className="font-medium text-slate-800 tabular-nums">{v}</dd>
+        </div>
+      ))}
+    </dl>
   );
 }
 
@@ -59,8 +104,9 @@ function PaceBar({ rate, need, fill }) {
   );
 }
 
-/** One station on the line map. */
-function StationTile({ s, mode, link, dim, wide, onSelect }) {
+/** One station on the line map. `detail` adds the operator, today's pieces
+ *  and the last bundle to the box. */
+function StationTile({ s, mode, link, dim, mapped, detail, onSelect }) {
   const next = mode === "next";
   const judged = s.status !== "off" && s.status !== "unmeasured";
   const look = next && judged ? riskOf(s) : statusOf(s);
@@ -68,6 +114,7 @@ function StationTile({ s, mode, link, dim, wide, onSelect }) {
   const rate = next ? s.forecast?.rate : s.rate_now;
   const queue = next ? null : s.queue?.bundles;
   const title = stationTitle(s);
+  const pct = judged && s.need ? Math.round(((rate || 0) / s.need) * 100) : null;
   return (
     <button
       type="button"
@@ -82,19 +129,44 @@ function StationTile({ s, mode, link, dim, wide, onSelect }) {
           {link === "feeder" ? "feeds it" : "gets from it"}
         </span>
       ) : null}
-      {queue >= 2 ? (
-        <span
-          className="absolute -right-1.5 -top-2 inline-flex items-center gap-0.5 rounded-full border border-slate-300 bg-white px-1.5 text-[10px] font-semibold text-slate-800 shadow-sm"
-          title={`≈${queue} bundles waiting in front`}
-        >
-          <Package className="h-2.5 w-2.5" aria-hidden />≈{queue}
-        </span>
-      ) : null}
+      <span className="absolute -right-1.5 -top-2 flex gap-1">
+        {s.npt && !next ? (
+          <span
+            className="inline-flex items-center gap-0.5 rounded-full border border-red-300 bg-white px-1.5 text-[10px] font-semibold text-slate-800 shadow-sm"
+            title={`${s.npt.category} stoppage open since ${s.npt.since}`}
+          >
+            <Wrench className="h-2.5 w-2.5 text-red-600" aria-hidden />
+            {s.npt.minutes}m
+          </span>
+        ) : null}
+        {queue >= 2 ? (
+          <span
+            className="inline-flex items-center gap-0.5 rounded-full border border-slate-300 bg-white px-1.5 text-[10px] font-semibold text-slate-800 shadow-sm"
+            title={`≈${queue} bundles waiting in front`}
+          >
+            <Package className="h-2.5 w-2.5" aria-hidden />≈{queue}
+          </span>
+        ) : null}
+      </span>
       <div className="flex items-center gap-1">
         <Icon className={`h-3.5 w-3.5 shrink-0 ${look.ink}`} aria-hidden />
+        {mapped && s.slot ? (
+          <span className="rounded bg-slate-900/80 px-1 text-[10px] font-semibold leading-4 text-white tabular-nums">
+            {s.slot.slot_no}
+          </span>
+        ) : null}
         <span className="truncate text-xs font-semibold text-slate-900 tabular-nums">{s.machine_no}</span>
+        {mapped && detail && s.slot?.machine_type ? (
+          <span className="ml-auto shrink-0 text-[10px] font-medium text-slate-500">{s.slot.machine_type}</span>
+        ) : null}
       </div>
-      {wide && title ? <div className="truncate text-[10px] leading-tight text-slate-600">{title}</div> : null}
+      {mapped && title ? <div className="truncate text-[10px] leading-tight text-slate-600">{title}</div> : null}
+      {detail ? (
+        <div className="truncate text-[11px] leading-tight text-slate-700">
+          {s.operator ? s.operator.name : <span className="text-slate-400">No operator</span>}
+          {s.operator && !s.logged_in ? <span className="text-slate-400"> (out)</span> : null}
+        </div>
+      ) : null}
       <div className="mt-0.5 flex items-center text-[11px] leading-tight text-slate-700 tabular-nums">
         {!next && s.forecast?.is_new ? (
           <AlertTriangle
@@ -106,6 +178,7 @@ function StationTile({ s, mode, link, dim, wide, onSelect }) {
           <span>
             <span className="font-semibold text-slate-900">{next ? `≈${fmt(rate, 0)}` : fmt(rate, 0)}</span>
             {s.need ? <span className="text-slate-500"> / {s.need}</span> : null}
+            {detail && pct != null ? <span className="text-slate-500"> · {pct}%</span> : null}
           </span>
         ) : (
           <span className="text-slate-500">{statusOf(s).label}</span>
@@ -114,6 +187,12 @@ function StationTile({ s, mode, link, dim, wide, onSelect }) {
       <div className="mt-1">
         <PaceBar rate={judged ? rate : 0} need={s.need} fill={next && judged ? "bg-slate-500" : statusOf(s).fill} />
       </div>
+      {detail ? (
+        <div className="mt-1 flex justify-between gap-1 text-[10px] leading-tight text-slate-500 tabular-nums">
+          <span>{s.pieces} pcs today</span>
+          <span>{s.last_scan_at ? `last ${s.last_scan_at}` : "no bundle"}</span>
+        </div>
+      ) : null}
     </button>
   );
 }
@@ -191,6 +270,7 @@ export default function LineFlowDashboard({ line, logDate, isToday, enabled }) {
   const [obmId, setObmId] = useState("");
   const [selectedNo, setSelectedNo] = useState(null);
   const [mode, setMode] = useState("now");
+  const [detail, setDetail] = useState(true);
   const live = isToday && !at;
 
   const { data, isLoading, isError, error, refetch, isFetching } = useQuery({
@@ -332,6 +412,42 @@ export default function LineFlowDashboard({ line, logDate, isToday, enabled }) {
         </p>
       ) : null}
 
+      {data.layout && mapped ? (
+        <div className="rounded-2xl border border-slate-100 bg-white px-4 py-3 shadow-card">
+          <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+            <h2 className="text-sm font-semibold text-slate-900">Line layout in use</h2>
+            <span className="text-sm text-slate-700">
+              {data.layout.style_no}
+              {data.layout.buyer_name ? ` · ${data.layout.buyer_name}` : ""}
+            </span>
+            <span className="text-xs text-slate-500">
+              {data.layout.chosen_by === "selected" ? "picked by you" : "matched to the running style"}
+              {data.layout.layout_date ? ` · saved for ${data.layout.layout_date}` : ""}
+            </span>
+          </div>
+          <dl className="mt-2 grid grid-cols-2 gap-x-4 gap-y-2 text-sm sm:grid-cols-4 lg:grid-cols-8">
+            {[
+              ["Total SMV", fmt(data.layout.total_smv)],
+              ["Planned operators", fmt(data.layout.manpower)],
+              ["At machines now", k.operators_present],
+              ["Positions with machine", `${data.layout.assigned} / ${data.layout.slots}`],
+              ["Plan target", data.layout.target_per_hour ? `${data.layout.target_per_hour}/hr` : "—"],
+              ["Today's target", data.target?.per_hour ? `${data.target.per_hour}/hr` : "—"],
+              ["Takt time", data.layout.takt_min ? `${(data.layout.takt_min * 60).toFixed(0)} sec` : "—"],
+              [
+                "Plan efficiency · balance",
+                `${fmt(data.layout.plan_efficiency)}% · ${data.layout.balance_pct != null ? `${data.layout.balance_pct}%` : "—"}`,
+              ],
+            ].map(([label, value]) => (
+              <div key={label}>
+                <dt className="text-xs text-slate-500">{label}</dt>
+                <dd className="font-semibold text-slate-900 tabular-nums">{value}</dd>
+              </div>
+            ))}
+          </dl>
+        </div>
+      ) : null}
+
       {/* numbers */}
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         <Kpi
@@ -368,7 +484,7 @@ export default function LineFlowDashboard({ line, logDate, isToday, enabled }) {
         <Kpi
           label="Operators at machines"
           value={k.operators_present}
-          sub={`${k.stations.total} machines · ${k.stations.off} off`}
+          sub={`${data.layout?.manpower ? `${data.layout.manpower} planned · ` : ""}${k.stations.total} machines · ${k.stations.off} off`}
         />
         <Kpi
           label="Bundles waiting between stations"
@@ -414,6 +530,7 @@ export default function LineFlowDashboard({ line, logDate, isToday, enabled }) {
                   {[stationTitle(bottleneck), bottleneck.operator?.name].filter(Boolean).join(" · ") || "No operator"}
                 </div>
               </button>
+              <StationFacts s={bottleneck} />
               <div>
                 <div className="mb-1 text-xs font-semibold uppercase tracking-wide text-slate-500">Why</div>
                 <ReasonList reasons={bottleneck.reasons} />
@@ -461,6 +578,7 @@ export default function LineFlowDashboard({ line, logDate, isToday, enabled }) {
                       : " · already in trouble, will continue"}
                 </div>
               </button>
+              <StationFacts s={nextTop} />
               <div>
                 <div className="mb-1 text-xs font-semibold uppercase tracking-wide text-slate-500">Why</div>
                 <ReasonList reasons={nextTop.forecast.reasons} />
@@ -488,22 +606,23 @@ export default function LineFlowDashboard({ line, logDate, isToday, enabled }) {
       <Card
         title="Line map"
         right={
-          <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5 text-sm">
-            {[
-              ["now", "Now"],
-              ["next", "Next hour"],
-            ].map(([key, label]) => (
-              <button
-                key={key}
-                type="button"
-                onClick={() => setMode(key)}
-                className={`rounded-md px-3 py-1 font-medium ${
-                  mode === key ? "bg-white text-slate-900 shadow-sm" : "text-slate-600 hover:text-slate-900"
-                }`}
-              >
-                {label}
-              </button>
-            ))}
+          <div className="flex flex-wrap items-center gap-2">
+            <Segmented
+              value={detail ? "detail" : "compact"}
+              onChange={(v) => setDetail(v === "detail")}
+              options={[
+                ["detail", "Detailed"],
+                ["compact", "Compact"],
+              ]}
+            />
+            <Segmented
+              value={mode}
+              onChange={setMode}
+              options={[
+                ["now", "Now"],
+                ["next", "Next hour"],
+              ]}
+            />
           </div>
         }
       >
@@ -538,14 +657,15 @@ export default function LineFlowDashboard({ line, logDate, isToday, enabled }) {
                 <div className="mb-2 text-[11px] font-semibold uppercase tracking-wide text-slate-500">Row {i === 0 ? "A" : "B"}</div>
                 <div
                   className="grid gap-x-2 gap-y-3"
-                  style={{ gridTemplateColumns: `repeat(auto-fill, minmax(${mapped ? 118 : 84}px, 1fr))` }}
+                  style={{ gridTemplateColumns: `repeat(auto-fill, minmax(${detail ? 148 : mapped ? 118 : 84}px, 1fr))` }}
                 >
                   {row.map((s) => (
                     <StationTile
                       key={s.machine_no}
                       s={s}
                       mode={mode}
-                      wide={mapped}
+                      mapped={mapped}
+                      detail={detail}
                       link={links?.[s.machine_no]}
                       dim={!!links && !links[s.machine_no]}
                       onSelect={setSelectedNo}
@@ -593,6 +713,10 @@ export default function LineFlowDashboard({ line, logDate, isToday, enabled }) {
           )}
         </Card>
       </div>
+
+      <Card title="All stations" right={<span className="text-xs text-slate-500">Tap a heading to sort · tap a row for details</span>}>
+        <StationTable stations={stations} mapped={mapped} onSelect={setSelectedNo} />
+      </Card>
 
       <Card title="Line output per hour">
         <HourlyBars hours={hours} />
