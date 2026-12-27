@@ -29,7 +29,9 @@ import { useAuthStore } from "../../store/useAuthStore";
  * (erp.mbm.group/industrial_engineering/operation-breakdown). Same fields,
  * same calculations, same tables: Save / Update writes to the ERP operation
  * breakdown. With an obmId it edits that bulletin; without one it is a new
- * bulletin for the active unit.
+ * bulletin for the active unit. With copyFrom (and no obmId) the new bulletin
+ * starts as a copy of that one — same buyer, line, figures and operations —
+ * and the user picks the style it is for before saving.
  */
 
 export const num = (v) => {
@@ -134,17 +136,41 @@ function withHeads(master, parts) {
   };
 }
 
-export default function OperationBulletin({ obmId, onSaved, onBack }) {
+/** A new bulletin's starting state copied from a stored one: everything but
+ *  the style (a style + line has only one bulletin) and its order quantity. */
+function copyOf(source, unit) {
+  const m = source.master;
+  return {
+    master: {
+      ...BLANK_MASTER,
+      hr_unit_id: unit.id,
+      unit_name: unit.name,
+      buyer_id: m.buyer_id,
+      line_id: m.line_id,
+      ...Object.fromEntries(COPIED_FIGURES.map((k) => [k, m[k] ?? BLANK_MASTER[k]])),
+    },
+    parts: source.parts.map((p) => ({
+      part_id: p.part_id,
+      part_name: p.part_name,
+      // new rows: no id, so Save inserts them under the new bulletin
+      operations: p.operations.map(({ id, ...o }) => ({ ...o, _key: newKey() })),
+    })),
+  };
+}
+
+export default function OperationBulletin({ obmId, copyFrom, onSaved, onBack }) {
   const isNew = !obmId;
+  const isCopy = isNew && !!copyFrom;
+  const sourceId = obmId || (isCopy ? copyFrom : null);
   const token = useAuthStore((s) => s.accessToken);
   const readOnly = useAuthStore((s) => s.displayOnly);
   const unitId = useAuthStore((s) => s.unitId);
   const qc = useQueryClient();
 
   const bulletinQ = useQuery({
-    queryKey: ["lp-bulletin", String(obmId)],
-    queryFn: () => api.get(`/line-planner/erp/bulletin/${obmId}/`).then((r) => r.data),
-    enabled: !!token && !isNew,
+    queryKey: ["lp-bulletin", String(sourceId)],
+    queryFn: () => api.get(`/line-planner/erp/bulletin/${sourceId}/`).then((r) => r.data),
+    enabled: !!token && !!sourceId,
   });
   const attrsQ = useQuery({
     queryKey: ["lp-bulletin-attributes", String(unitId)],
@@ -166,11 +192,12 @@ export default function OperationBulletin({ obmId, onSaved, onBack }) {
   const [picker, setPicker] = useState(null); // part index whose operations are being picked
   const [confirm, setConfirm] = useState(null); // {title, text, run, action}
   const tableRef = useRef(null);
+  const copied = useRef(false);
 
   // (re)load the editable copy whenever the stored bulletin arrives
   useEffect(() => {
     const d = bulletinQ.data;
-    if (!d) return;
+    if (!d || isNew) return;
     setMaster({ ...d.master });
     setParts(
       d.parts.map((p) => ({
@@ -183,13 +210,23 @@ export default function OperationBulletin({ obmId, onSaved, onBack }) {
     setCollapsed({});
     setFilter(EMPTY_FILTER);
     setPicker(null);
-  }, [bulletinQ.data]);
+  }, [bulletinQ.data, isNew]);
 
   // a new bulletin starts blank, in the active unit
   useEffect(() => {
-    if (!isNew || master || !attrs.unit) return;
+    if (!isNew || isCopy || master || !attrs.unit) return;
     setMaster({ ...BLANK_MASTER, hr_unit_id: attrs.unit.id, unit_name: attrs.unit.name });
-  }, [isNew, master, attrs.unit]);
+  }, [isNew, isCopy, master, attrs.unit]);
+
+  // a copy starts from the source bulletin, once (a later refetch of the
+  // source must not overwrite what the user has edited)
+  useEffect(() => {
+    if (!isCopy || copied.current || !bulletinQ.data || !attrs.unit) return;
+    copied.current = true;
+    const start = copyOf(bulletinQ.data, attrs.unit);
+    setMaster(start.master);
+    setParts(withSerial(start.parts));
+  }, [isCopy, bulletinQ.data, attrs.unit]);
 
   useEffect(() => {
     if (!fullscreen) return undefined;
@@ -424,7 +461,7 @@ export default function OperationBulletin({ obmId, onSaved, onBack }) {
             <ChevronLeft className="h-4 w-4" />
           </button>
         ) : null}
-        <ClipboardList className="h-5 w-5" /> {isNew ? "Add" : "Edit"} Operation Breakdown
+        <ClipboardList className="h-5 w-5" /> {isCopy ? "Copy" : isNew ? "Add" : "Edit"} Operation Breakdown
       </div>
       <div className="flex flex-wrap items-center gap-2 text-xs text-cyan-50">
         {master && !isNew ? (
@@ -451,7 +488,7 @@ export default function OperationBulletin({ obmId, onSaved, onBack }) {
     </div>
   );
 
-  if ((!isNew && bulletinQ.isLoading) || !master) {
+  if ((sourceId && bulletinQ.isLoading) || !master) {
     return (
       <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-card">
         {headerBar}
@@ -470,6 +507,19 @@ export default function OperationBulletin({ obmId, onSaved, onBack }) {
       {headerBar}
 
       <div className="space-y-3 p-3">
+          {isCopy ? (
+            <p className="flex flex-wrap items-center gap-x-1.5 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">
+              <Copy className="h-4 w-4 shrink-0" />
+              <span>
+                Copy of <b>{bulletinQ.data?.master?.style_name}</b> · {bulletinQ.data?.master?.line_name}.
+              </span>
+              <span>
+                {master.style_id
+                  ? "Change anything you need, then press Save to create the new bulletin."
+                  : "Choose the style this copy is for, then change anything you need and press Save."}
+              </span>
+            </p>
+          ) : null}
           {/* master figures — same grid as the ERP form */}
           <div className="grid grid-cols-1 gap-x-4 gap-y-1.5 md:grid-cols-3">
             <Info label="Unit" value={master.unit_name} />
@@ -730,6 +780,11 @@ export default function OperationBulletin({ obmId, onSaved, onBack }) {
   );
 }
 
+const COPIED_FIGURES = [
+  "efficiency", "planed_working_hour", "total_manpower", "planed_target",
+  "target_hndrd_eff_ten_hrs", "target_given_eff_ten_hrs", "target_given_eff_one_hrs",
+  "no_of_operator", "no_of_helper", "machine_smv", "manual_smv", "total_smv", "pitch_time",
+];
 const EMPTY_FILTER = { operation_name: "", mc_id: "", pf_id: "", folder_id: "", guide_id: "" };
 const COLUMNS = [
   "#", "Operation", "MC", "S.M.V", "TGT./HR.", "TML", "AML", "OP", "HP",
