@@ -268,7 +268,7 @@ function BulletinList({ onNew, onEdit, onCopy, onView }) {
 
 const DETAIL_COLUMNS = [
   "SL.NO", "Part", "Operation", "MC", "S.M.V", "TGT./HR.", "TML", "AML", "OP", "HP",
-  "Layout ID", "Pressure Foots", "Folder", "Attachment & Gauge", "Remarks",
+  "Layout ID", "Employee ID", "Pressure Foots", "Folder", "Attachment & Gauge", "Remarks",
 ];
 const REPORT_CSS = `
   body{font-family:Arial,Helvetica,sans-serif;font-size:11px;color:#111;margin:12px}
@@ -396,6 +396,10 @@ function BulletinDetails({ obmId, onBack }) {
                     <td className={`${dtd} c text-center`}>{show(op.op)}</td>
                     <td className={`${dtd} c text-center`}>{show(op.hp)}</td>
                     <td className={`${dtd} c text-center`}>{show(op.layout_id)}</td>
+                    <td className={`${dtd} whitespace-nowrap`}>
+                      {show(op.employee_id)}
+                      {op.employee_id && op.employee_name ? ` - ${op.employee_name}` : ""}
+                    </td>
                     <td className={dtd}>{show(op.pf_name)}</td>
                     <td className={dtd}>{show(op.folder_name)}</td>
                     <td className={dtd}>{show(op.guide_name)}</td>
@@ -410,7 +414,7 @@ function BulletinDetails({ obmId, onBack }) {
                 <td className={`${dtd} c b text-center`}>{sum(ops, "aml").toFixed(2)}</td>
                 <td className={`${dtd} c b text-center`}>{sum(ops, "op").toFixed(2)}</td>
                 <td className={`${dtd} c b text-center`}>{sum(ops, "hp").toFixed(2)}</td>
-                <td className={dtd} colSpan={5} />
+                <td className={dtd} colSpan={6} />
               </tr>
             </tbody>
           </table>

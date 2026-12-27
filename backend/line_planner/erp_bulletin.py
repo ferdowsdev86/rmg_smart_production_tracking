@@ -16,6 +16,12 @@ Two deliberate differences from the ERP page:
 * an operation removed here is deleted on Update (the ERP only updates / adds
   rows, so a removed row comes back when the OB is opened again);
 * a row that an ERP line-layout plan already uses cannot be removed.
+
+One column is this app's own: ``operation_breakdown_child.employee_id`` — the
+operator of the operation (HR ``associate_id``), picked in the form's
+"Employee ID" column. The ERP table does not have it until
+``manage.py add_bulletin_employee_column`` has run; until then the bulletin
+works as before, without the column.
 """
 
 from django.db import connections, transaction
@@ -64,6 +70,7 @@ WHERE obm.id = %s AND {unit}
 _CHILD_SQL = """
 SELECT obc.id, obc.part_id, obc.operation_id, obc.mc_id, obc.smv,
        obc.tgt_per_hr, obc.tml, obc.aml, obc.op, obc.hp, obc.layout_id,
+       {employee} AS employee_id,
        obc.pf_id, obc.folder_id, obc.guide_id, obc.oc_id, obc.remarks,
        opl.name AS part_name,
        ol.operation_name,
@@ -81,6 +88,82 @@ ORDER BY obc.id ASC
 """
 
 
+# ---------------------------------------------------------------- employee column
+
+_CHILD_TABLE = "operation_breakdown_child"
+_EMPLOYEE_COLUMN = "employee_id"
+_has_employee_column = False            # only a "yes" is remembered
+
+
+def has_employee_column() -> bool:
+    """Whether the ERP child table has this app's ``employee_id`` column."""
+    global _has_employee_column
+    if not _has_employee_column:
+        _has_employee_column = bool(_rows(
+            "SELECT 1 FROM information_schema.columns WHERE table_schema = 'mbm_ie' "
+            "AND table_name = %s AND column_name = %s",
+            [_CHILD_TABLE, _EMPLOYEE_COLUMN],
+        ))
+    return _has_employee_column
+
+
+def ensure_employee_column() -> bool:
+    """Add ``employee_id`` after ``layout_id`` (True when it was added now).
+    Same type as the other mbm_ie tables that hold an HR associate id."""
+    if has_employee_column():
+        return False
+    with connections[_CONN].cursor() as cur:
+        cur.execute(
+            f"ALTER TABLE mbm_ie.{_CHILD_TABLE} ADD COLUMN {_EMPLOYEE_COLUMN} "
+            "VARCHAR(19) NULL DEFAULT NULL "
+            "COMMENT 'operator of the operation (hr_as_basic_info.associate_id)' "
+            "AFTER layout_id"
+        )
+    return True
+
+
+_EMPLOYEE_SQL = """
+SELECT e.associate_id AS employee_id, e.as_name AS employee_name,
+       d.hr_designation_name AS designation, l.hr_line_name AS line_name
+FROM cuttingedgedb.hr_as_basic_info AS e
+LEFT JOIN cuttingedgedb.hr_designation AS d ON d.hr_designation_id = e.as_designation_id
+LEFT JOIN cuttingedgedb.hr_line AS l ON l.hr_line_id = e.as_line_id
+"""
+
+
+def employee_search(unit_id: int, text: str, line_id=None) -> list[dict]:
+    """The unit's active employees whose id or name contains ``text`` — the
+    bulletin line's own people first."""
+    where = ["e.as_unit_id = %s", "e.as_status = 1", "e.deleted_at IS NULL",
+             "e.associate_id IS NOT NULL", "e.associate_id <> ''"]
+    params: list = [unit_id]
+    if text:
+        where.append("(e.associate_id LIKE %s OR e.as_name LIKE %s OR e.temp_id LIKE %s)")
+        params += [f"%{text}%"] * 3
+    return _rows(
+        _EMPLOYEE_SQL + "WHERE " + " AND ".join(where)
+        + " ORDER BY (e.as_line_id = %s) DESC, e.as_name, e.associate_id LIMIT 30",
+        params + [str(line_id or "")],
+    )
+
+
+def _employee_names(ids) -> dict:
+    """associate_id → name (looked up apart from the child rows: the two
+    schemas' collations differ, so they are not joined)."""
+    ids = sorted({str(i) for i in ids if i})
+    if not ids:
+        return {}
+    marks = ",".join(["%s"] * len(ids))
+    return {
+        r["associate_id"]: r["as_name"]
+        for r in _rows(
+            "SELECT associate_id, as_name FROM cuttingedgedb.hr_as_basic_info "
+            f"WHERE associate_id IN ({marks})",
+            ids,
+        )
+    }
+
+
 def master(obm_id: int) -> dict | None:
     """The OB master of the active unit (None when it is another unit's)."""
     rows = _rows(_MASTER_SQL.format(unit=_unit_cond("obm.hr_unit_id")), [obm_id])
@@ -96,7 +179,13 @@ def parts(obm_id: int) -> list[dict]:
     """Operations grouped by part, in the ERP's order: parts as they first
     appear, operations by id, one running serial over the whole bulletin."""
     grouped: dict = {}
-    for r in _rows(_CHILD_SQL, [obm_id]):
+    rows = _rows(
+        _CHILD_SQL.format(employee="obc.employee_id" if has_employee_column() else "NULL"),
+        [obm_id],
+    )
+    names = _employee_names(r["employee_id"] for r in rows)
+    for r in rows:
+        r["employee_name"] = names.get(r["employee_id"]) or ""
         g = grouped.setdefault(
             r["part_id"],
             {"part_id": r["part_id"], "part_name": r["part_name"], "operations": []},
@@ -324,6 +413,7 @@ def _child_row(op: dict) -> dict:
         "op": _num(op.get("op")),
         "hp": _num(op.get("hp")),
         "layout_id": _id(op.get("layout_id")),
+        "employee_id": (str(op.get("employee_id") or "").strip() or None),
         "pf_id": _id(op.get("pf_id")),
         "folder_id": _id(op.get("folder_id")),
         "guide_id": _id(op.get("guide_id")),
@@ -335,7 +425,7 @@ def _child_row(op: dict) -> dict:
     return row
 
 
-def _insert_child(cur, obm_id: int, part_id, op: dict, row: dict, part_ids: set) -> None:
+def _insert_child(cur, obm_id: int, part_id, op: dict, row: dict, part_ids: set) -> int:
     operation_id = _id(op.get("operation_id"))
     mc_id = _int(op.get("mc_id"))
     smv = _num(op.get("smv"))
@@ -356,6 +446,35 @@ def _insert_child(cur, obm_id: int, part_id, op: dict, row: dict, part_ids: set)
          _num(op.get("tgt_per_hr"), 0), row["tml"], row["aml"], row["op"],
          row["hp"], row["remarks"], row["pf_id"], row["folder_id"],
          row["guide_id"], _id(op.get("oc_id")), row["layout_id"]],
+    )
+    return int(cur.lastrowid)
+
+
+def _check_employees(cur, ids: set) -> None:
+    """Newly picked employee ids must be on the HR list."""
+    if not ids:
+        return
+    if not has_employee_column():
+        raise BulletinError(
+            "Employee ID cannot be saved yet — the ERP table has no employee "
+            "column. Ask the administrator to run add_bulletin_employee_column."
+        )
+    marks = ",".join(["%s"] * len(ids))
+    cur.execute(
+        f"SELECT associate_id FROM cuttingedgedb.hr_as_basic_info WHERE associate_id IN ({marks})",
+        sorted(ids),
+    )
+    known = {r[0] for r in cur.fetchall()}
+    unknown = sorted(ids - known)
+    if unknown:
+        raise BulletinError("Unknown employee ID: " + ", ".join(unknown[:5]))
+
+
+def _set_employee(cur, obm_id: int, child_id: int, employee_id) -> None:
+    cur.execute(
+        "UPDATE mbm_ie.operation_breakdown_child SET employee_id=%s, updated_at=NOW() "
+        "WHERE id=%s AND obm_id=%s",
+        [employee_id, child_id, obm_id],
     )
 
 
@@ -385,6 +504,14 @@ def save(obm_id: int, data: dict) -> dict:
             )
             stored = {int(r[0]): _same_key(*r[1:]) for r in cur.fetchall()}
             own_ids = set(stored)
+            employees = {}
+            if has_employee_column():
+                cur.execute(
+                    "SELECT id, employee_id FROM mbm_ie.operation_breakdown_child "
+                    "WHERE obm_id = %s",
+                    [obm_id],
+                )
+                employees = {int(r[0]): (r[1] or None) for r in cur.fetchall()}
 
             sent_ids = [_id(op.get("id")) for _, op in ops if _id(op.get("id"))]
             foreign = [i for i in sent_ids if i not in own_ids]
@@ -416,12 +543,20 @@ def save(obm_id: int, data: dict) -> dict:
                     )
 
             part_ids = _part_ids(cur)
-            for part_id, op in ops:
-                row = _child_row(op)
+            cleaned = [(part_id, op, _child_row(op)) for part_id, op in ops]
+            _check_employees(cur, {
+                row["employee_id"] for _, op, row in cleaned
+                if row["employee_id"] and row["employee_id"] != employees.get(_id(op.get("id")))
+            })
+            for part_id, op, row in cleaned:
                 child_id = _id(op.get("id"))
                 if not child_id:
-                    _insert_child(cur, obm_id, part_id, op, row, part_ids)
+                    child_id = _insert_child(cur, obm_id, part_id, op, row, part_ids)
+                    if row["employee_id"]:
+                        _set_employee(cur, obm_id, child_id, row["employee_id"])
                     continue
+                if employees and row["employee_id"] != employees.get(child_id):
+                    _set_employee(cur, obm_id, child_id, row["employee_id"])
                 # an untouched row keeps its updated_at
                 if stored[child_id] == _same_key(
                     row["tml"], row["aml"], row["op"], row["hp"], row["layout_id"],
@@ -502,7 +637,11 @@ def create(data: dict) -> dict:
             )
             obm_id = int(cur.lastrowid)
             part_ids = _part_ids(cur)
-            for part_id, op in ops:
-                _insert_child(cur, obm_id, part_id, op, _child_row(op), part_ids)
+            cleaned = [(part_id, op, _child_row(op)) for part_id, op in ops]
+            _check_employees(cur, {row["employee_id"] for _, _, row in cleaned if row["employee_id"]})
+            for part_id, op, row in cleaned:
+                child_id = _insert_child(cur, obm_id, part_id, op, row, part_ids)
+                if row["employee_id"]:
+                    _set_employee(cur, obm_id, child_id, row["employee_id"])
 
     return detail(obm_id)

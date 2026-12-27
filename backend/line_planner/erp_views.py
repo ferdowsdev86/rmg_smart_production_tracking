@@ -406,6 +406,22 @@ def erp_bulletin_styles_view(request):
 
 
 @api_view(["GET"])
+def erp_bulletin_employees_view(request):
+    """GET /api/line-planner/erp/bulletin-employees/?search=&line_id= — the
+    active unit's employees for the bulletin's "Employee ID" column."""
+    try:
+        unit_id = erp_bulletin._active_unit()
+    except erp_bulletin.BulletinError as e:
+        return Response({"detail": str(e)}, status=e.status)
+    p = request.query_params
+    return Response(
+        erp_bulletin.employee_search(
+            unit_id, (p.get("search") or "").strip()[:40], _i(p.get("line_id"))
+        )
+    )
+
+
+@api_view(["GET"])
 def erp_bulletin_shipment_view(request, obm_id: int):
     """GET /api/line-planner/erp/bulletin/<obm_id>/shipment/ — first sewing
     date and first shipment date of the bulletin's style (details view)."""
