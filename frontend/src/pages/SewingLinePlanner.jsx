@@ -70,7 +70,7 @@ export default function SewingLinePlanner() {
         .then((r) => r.data),
     onSuccess: (data) => {
       setResult(data);
-      toast.success("Layout generated");
+      toast.success(data.assign_summary ? `Layout generated · ${assignedText(data.assign_summary)}` : "Layout generated");
     },
     onError: (err) => toast.error(err?.response?.data?.detail || "Generate failed"),
   });
@@ -85,8 +85,9 @@ export default function SewingLinePlanner() {
         })
         .then((r) => r.data),
     onSuccess: (data) => {
-      setResult((r) => ({ ...r, operators: data.operators, transfers: data.transfers }));
-      toast.success("Machines assigned");
+      setResult((r) => ({ ...r, operators: data.operators, transfers: data.transfers, assign_summary: data.summary }));
+      if (data.summary?.assigned) toast.success(assignedText(data.summary));
+      else toast.error("No machine on this line matches the machine types of this layout");
     },
     onError: (err) => toast.error(err?.response?.data?.detail || "Assign failed"),
   });
@@ -179,29 +180,29 @@ export default function SewingLinePlanner() {
     return [left.slice().reverse(), right.slice().reverse()];
   }, [operators]);
 
-  // machine summary: required vs available vs shortage per type
+  // machine summary: required vs available vs shortage per type. "Available"
+  // comes from the server, which compares types by meaning (S/N = SNAL = SNLS).
+  const requiredTypes = Object.keys(result?.machine_requirement || {}).sort().join("|");
   const machinesQ = useQuery({
-    queryKey: ["lp-erp-machines", result?.line?.line_no, result?.line?.floor],
+    queryKey: ["lp-erp-machines", result?.line?.line_no, result?.line?.floor, requiredTypes],
     queryFn: () =>
       api
         .get("/line-planner/erp/machines/", {
-          params: { line_no: result.line.line_no, floor: result.line.floor },
+          params: { line_no: result.line.line_no, floor: result.line.floor, types: requiredTypes || undefined },
         })
         .then((r) => r.data),
     enabled: !!token && !!result?.line?.line_no,
   });
   const summary = useMemo(() => {
     const req = result?.machine_requirement || {};
-    const avail = {};
-    for (const m of machinesQ.data?.results || []) {
-      const t = (m.machine_type || "").toUpperCase();
-      avail[t] = (avail[t] || 0) + 1;
-    }
+    const avail = machinesQ.data?.available_by_type || {};
     return Object.keys(req)
       .sort()
       .map((t) => {
-        const a = avail[t.toUpperCase()] || 0;
-        return { type: t, required: req[t], available: a, shortage: Math.max(0, req[t] - a) };
+        const a = avail[t];
+        // null = helper / iron position: no machine to assign
+        if (a === null) return { type: t, required: req[t], available: null, shortage: 0 };
+        return { type: t, required: req[t], available: a ?? 0, shortage: Math.max(0, req[t] - (a ?? 0)) };
       });
   }, [result, machinesQ.data]);
 
@@ -210,7 +211,7 @@ export default function SewingLinePlanner() {
       ...r,
       operators: (r.operators ?? []).map((s) =>
         s.slot_no === slotNo
-          ? { ...s, machine_no, machine_id, machine_missing: !machine_no }
+          ? { ...s, machine_no, machine_id, machine_missing: !machine_no, machine_actual_type: null, type_match: null }
           : s
       ),
     }));
@@ -313,6 +314,8 @@ export default function SewingLinePlanner() {
             <Metric label="Bottleneck" value={`Stn ${result.bottleneck_station}`} tone="text-rose-700" />
           </div>
 
+          {result.assign_summary ? <AssignNote summary={result.assign_summary} /> : null}
+
           {result.transfers?.length ? (
             <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-2 text-sm text-amber-800">
               <b>Transfer suggestions:</b>{" "}
@@ -393,7 +396,7 @@ export default function SewingLinePlanner() {
                         {s.type}
                       </td>
                       <td className="px-4 text-right tabular-nums">{s.required}</td>
-                      <td className="px-4 text-right tabular-nums">{s.available}</td>
+                      <td className="px-4 text-right tabular-nums">{s.available === null ? <span className="text-slate-400">not needed</span> : s.available}</td>
                       <td className={`px-4 text-right tabular-nums font-semibold ${s.shortage ? "text-rose-600" : "text-emerald-600"}`}>{s.shortage || "—"}</td>
                     </tr>
                   ))}
@@ -525,6 +528,32 @@ function MachineIcon({ badge }) {
   );
 }
 
+function assignedText(sm) {
+  const need = sm.positions - sm.no_machine_needed;
+  return `${sm.assigned} of ${need} positions got a machine of their type`;
+}
+
+// What "Assign machines" did: how many positions got a machine of their own
+// type, and which machine types the line is short of.
+function AssignNote({ summary: sm }) {
+  const ok = !sm.unassigned;
+  return (
+    <div className={`rounded-xl border px-4 py-2 text-sm ${ok ? "border-emerald-200 bg-emerald-50 text-emerald-800" : "border-rose-200 bg-rose-50 text-rose-800"}`}>
+      <b>Machines matched by type:</b> {assignedText(sm)}
+      {sm.borrowed ? ` (${sm.borrowed} borrowed from another line)` : ""}
+      {sm.no_machine_needed ? ` · ${sm.no_machine_needed} helper / iron positions need no machine` : ""}.
+      {ok ? null : (
+        <>
+          {" "}
+          <b>Still without a machine:</b> {sm.short.map((x) => `${x.machine_type} × ${x.count}`).join(", ")}. No free machine of
+          these types is recorded on the line — set each machine&apos;s real type in <b>Machine List</b>, or pick a machine
+          by hand on the position.
+        </>
+      )}
+    </div>
+  );
+}
+
 function MachinePicker({ op, editing, onEdit, lineNo, floor, exclude, onPick }) {
   const token = useAuthStore((s) => s.accessToken);
   const avail = useQuery({
@@ -543,7 +572,7 @@ function MachinePicker({ op, editing, onEdit, lineNo, floor, exclude, onPick }) 
         type="button"
         onClick={onEdit}
         className={`w-full truncate rounded px-1 text-center text-[9px] leading-tight ${op.machine_missing ? "bg-rose-100 text-rose-700" : "bg-slate-100 text-slate-600"}`}
-        title={op.machine_missing ? "No machine assigned" : op.machine_no || "Pick machine"}
+        title={op.machine_missing ? `No ${op.machine_type || ""} machine assigned` : op.machine_no ? `${op.machine_no}${op.machine_actual_type ? ` · ${op.machine_actual_type}` : ""}` : "Pick machine"}
       >
         {op.machine_missing ? "no mc" : op.machine_no || "— pick —"}
       </button>

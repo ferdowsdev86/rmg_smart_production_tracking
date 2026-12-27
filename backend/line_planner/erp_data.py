@@ -13,6 +13,8 @@ from collections import defaultdict
 
 from django.db import connections
 
+from line_planner import machine_types
+
 _CONN = "mbm_automation"
 
 
@@ -152,7 +154,51 @@ def _machine_rows(where="", params=None) -> list[dict]:
         "SELECT id, machin_no, machin_name, floor, line_no, unit_id "
         "FROM line_layout " + where + " ORDER BY line_no, machin_no"
     )
-    return _rows(sql, params)
+    rows = _rows(sql, params)
+    _learn_library_names()
+    listed = _machine_list_types([r["machin_no"] for r in rows])
+    for r in rows:
+        # the Machine List is where a machine's type is kept up to date; the
+        # station row's own name is the fallback
+        r["machin_name"] = listed.get(int(r["machin_no"])) or r["machin_name"]
+    return rows
+
+
+_library_names_learnt = False
+
+
+def _learn_library_names() -> None:
+    """Once per process: the ERP machine library's full names mean the same
+    machine as their short names (the bulletin uses the short ones)."""
+    global _library_names_learnt
+    if _library_names_learnt:
+        return
+    try:
+        rows = _rows("SELECT machine_full_name, machine_short_name FROM mbm_ie.machine_library")
+        machine_types.register_aliases((r["machine_full_name"], r["machine_short_name"]) for r in rows)
+        _library_names_learnt = True
+    except Exception:
+        pass
+
+
+def _machine_list_types(machin_nos) -> dict[int, str]:
+    """Machine type by machine number from the Machine List (machin_library),
+    for the machines that are entered there with a name."""
+    nos = [int(n) for n in machin_nos if n is not None]
+    if not nos:
+        return {}
+    try:
+        from floors.models import MachinLibrary
+
+        return {
+            int(no): name.strip()
+            for no, name in MachinLibrary.objects.filter(machin_no__in=nos)
+            .exclude(is_active=MachinLibrary.STATUS_INACTIVE)
+            .values_list("machin_no", "machin_name")
+            if (name or "").strip()
+        }
+    except Exception:
+        return {}
 
 
 def _norm(row) -> dict:
@@ -226,72 +272,39 @@ def operator_slots(stations: list[dict]) -> list[dict]:
 # ---------------------------------------------------------------- assignment
 
 def assign_machines(line_no: int, stations: list[dict], floor=None) -> dict:
-    """Give each station a machine of its type from this line's live library.
+    """Give each position a machine of its type from this line.
 
-    Matches machine type (case-insensitive) against line_layout machines on the
-    line; when the line is short of a type, borrows one of that type from
-    another line (transfer suggestion). Stations still unmatched are flagged
-    ``machine_missing``.
+    Types are compared by meaning, not by spelling (``S/N`` = ``SNAL`` = "Single
+    Needle Lock Stitch" — see ``machine_types``). When the line is short of a
+    type, one is borrowed from another line (a transfer suggestion). Positions
+    still unmatched are flagged ``machine_missing``; helper and iron positions
+    need no machine. Returns the positions, the transfers and a summary.
     """
     mine = line_machines(line_no, floor)
     others = [m for m in all_machines() if str(m["line_no"]) != str(line_no)]
-
-    by_type: dict[str, list] = defaultdict(list)
-    for m in mine:
-        by_type[m["machine_type"].upper()].append(m)
-    other_by_type: dict[str, list] = defaultdict(list)
-    for m in others:
-        other_by_type[m["machine_type"].upper()].append(m)
-
-    used: set[str] = set()
-    out_stations, transfers = [], []
-    for st in stations:
-        code = (st.get("machine_type") or "").strip().upper()
-        machine_no = machine_id = transfer = None
-        missing = False
-
-        chosen = next((m for m in by_type.get(code, []) if m["machine_no"] not in used), None)
-        if chosen is None:
-            borrow = next(
-                (m for m in other_by_type.get(code, []) if m["machine_no"] not in used), None
-            )
-            if borrow is not None:
-                chosen = borrow
-                transfer = {"machine_no": borrow["machine_no"], "from_line": borrow["line_no"]}
-                transfers.append(
-                    {
-                        "station_no": st.get("station_no"),
-                        "slot_no": st.get("slot_no"),
-                        **transfer,
-                    }
-                )
-        if chosen is not None:
-            used.add(chosen["machine_no"])
-            machine_no, machine_id = chosen["machine_no"], chosen["id"]
-        else:
-            missing = True
-
-        out_stations.append(
-            {**st, "machine_no": machine_no, "machine_id": machine_id,
-             "transfer": transfer, "machine_missing": missing}
-        )
-    return {"stations": out_stations, "transfers": transfers}
+    return machine_types.assign(stations, mine, others)
 
 
 def available_machines(line_no: int, machine_type: str, exclude=None, floor=None) -> list[dict]:
-    """Machines for the per-station change dropdown: this line's machines first
-    (matching type flagged), then same-type machines on other lines."""
+    """Machines for the per-position change dropdown: this line's machines of
+    the position's type first, then its other machines, then machines of that
+    type on other lines."""
     exclude = {str(x) for x in (exclude or [])}
-    code = (machine_type or "").strip().upper()
-    mine = line_machines(line_no, floor)
     out = []
-    for m in mine:
+    for m in line_machines(line_no, floor):
         if m["machine_no"] in exclude:
             continue
-        out.append({**m, "same_line": True, "type_match": m["machine_type"].upper() == code})
+        out.append({**m, "same_line": True,
+                    "type_match": machine_types.match_level(machine_type, m["machine_type"]) > 0})
+    out.sort(key=lambda m: not m["type_match"])      # stable: matching machines first
     for m in all_machines():
         if str(m["line_no"]) == str(line_no) or m["machine_no"] in exclude:
             continue
-        if m["machine_type"].upper() == code:
+        if machine_types.match_level(machine_type, m["machine_type"]) > 0:
             out.append({**m, "same_line": False, "type_match": True})
     return out
+
+
+def machine_availability(line_no: int, types: list[str], floor=None) -> dict:
+    """How many of the line's machines can serve each wanted type."""
+    return machine_types.availability(types, line_machines(line_no, floor))
