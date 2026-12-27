@@ -6,6 +6,7 @@ import {
   ArrowUp,
   ChevronLeft,
   ClipboardList,
+  Copy,
   Eye,
   FileSpreadsheet,
   Pencil,
@@ -21,23 +22,29 @@ import { useAuthStore } from "../store/useAuthStore";
 /**
  * Operation Bulletin — the ERP's Operation Breakdown page
  * (erp.mbm.group/industrial_engineering/operation-breakdown): the OB list of
- * the active unit with Add New, Edit and View.
+ * the active unit with Add New, Edit and View, plus Copy: a new bulletin that
+ * starts from an existing one, for another style (or line).
  */
 export default function OperationBulletinPage() {
   const [params, setParams] = useSearchParams();
   const editId = params.get("edit");
   const viewId = params.get("view");
   const readOnly = useAuthStore((s) => s.displayOnly);
+  const copyId = readOnly ? null : params.get("copy"); // view-only accounts cannot add
   const isNew = params.get("new") === "1" && !readOnly; // view-only accounts cannot add
   const toList = () => setParams({});
 
   if (isNew) return <OperationBulletin key="new" obmId={null} onBack={toList} onSaved={toList} />;
+  if (copyId) {
+    return <OperationBulletin key={`copy-${copyId}`} obmId={null} copyFrom={copyId} onBack={toList} onSaved={toList} />;
+  }
   if (editId) return <OperationBulletin key={editId} obmId={editId} onBack={toList} onSaved={toList} />;
   if (viewId) return <BulletinDetails obmId={viewId} onBack={toList} />;
   return (
     <BulletinList
       onNew={() => setParams({ new: "1" })}
       onEdit={(id) => setParams({ edit: String(id) })}
+      onCopy={(id) => setParams({ copy: String(id) })}
       onView={(id) => setParams({ view: String(id) })}
     />
   );
@@ -58,7 +65,7 @@ const COLUMNS = [
 ];
 const PAGE_SIZES = [10, 25, 50, 100, "All"];
 
-function BulletinList({ onNew, onEdit, onView }) {
+function BulletinList({ onNew, onEdit, onCopy, onView }) {
   const token = useAuthStore((s) => s.accessToken);
   const readOnly = useAuthStore((s) => s.displayOnly);
   const listQ = useQuery({
@@ -177,7 +184,7 @@ function BulletinList({ onNew, onEdit, onView }) {
                     </button>
                   </th>
                 ))}
-                <th className="w-40 px-3 py-2 font-semibold">Action</th>
+                <th className="px-3 py-2 font-semibold">Action</th>
               </tr>
               <tr className="bg-slate-50">
                 <td className="border-b border-slate-200" />
@@ -220,6 +227,11 @@ function BulletinList({ onNew, onEdit, onView }) {
                       <button type="button" onClick={() => onEdit(r.obm_id)} className="mr-1.5 inline-flex items-center gap-1 rounded-md border border-teal-500 px-2 py-1 text-xs font-semibold text-teal-700 hover:bg-teal-50">
                         <Pencil className="h-3.5 w-3.5" /> {readOnly ? "Open" : "Edit"}
                       </button>
+                      {!readOnly ? (
+                        <button type="button" onClick={() => onCopy(r.obm_id)} title="New bulletin from a copy of this one" className="mr-1.5 inline-flex items-center gap-1 rounded-md border border-amber-500 px-2 py-1 text-xs font-semibold text-amber-700 hover:bg-amber-50">
+                          <Copy className="h-3.5 w-3.5" /> Copy
+                        </button>
+                      ) : null}
                       <button type="button" onClick={() => onView(r.obm_id)} className="inline-flex items-center gap-1 rounded-md border border-slate-300 px-2 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50">
                         <Eye className="h-3.5 w-3.5" /> View
                       </button>
