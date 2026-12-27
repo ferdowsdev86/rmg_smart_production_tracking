@@ -70,7 +70,7 @@ function FlowChip({ item, byNo, onSelect, waiting, feeder }) {
         <span className="block font-semibold text-slate-900">{machineLabel(item.machine_no)}</span>
         <span className="block leading-tight text-slate-600">
           {Math.round((item.share || 0) * 100)}% {feeder ? "comes here" : "goes there"}
-          {waiting ? ` · ≈${waiting} waiting` : ""}
+          {waiting ? ` · ${waiting} bundles WIP` : ""}
         </span>
       </span>
     </button>
@@ -98,7 +98,7 @@ export default function StationDetail({ station: s, data, byNo, onSelect, onClos
     is_current: h.is_current,
     is_future: h.is_future,
   }));
-  const waitingFrom = Object.fromEntries((s.queue?.from ?? []).map((q) => [q.machine_no, q.bundles]));
+  const waitingFrom = Object.fromEntries((s.wip?.from ?? []).map((q) => [q.machine_no, q.bundles]));
 
   return (
     <div className="fixed inset-0 z-50" role="dialog" aria-modal="true" aria-label={`Station ${machineLabel(s.machine_no)}`}>
@@ -164,9 +164,9 @@ export default function StationDetail({ station: s, data, byNo, onSelect, onClos
             <Fact label="Hour before" value={s.rate_prev == null ? "—" : `${s.rate_prev}/hr`} hint="the stretch before" />
             <Fact label="Today" value={`${s.pieces} pcs`} hint={`${s.bundles} bundles`} />
             <Fact
-              label="Waiting in front"
-              value={s.queue?.bundles ? `≈${s.queue.bundles}` : "0"}
-              hint={s.queue?.bundles ? `≈${s.queue.pieces} pcs · oldest ${s.queue.oldest_min} min` : "bundles"}
+              label="WIP"
+              value={s.wip?.bundles ? `${s.wip.bundles} bdl` : "0"}
+              hint={s.wip?.bundles ? `${s.wip.pieces} pcs in front` : "bundles in front"}
             />
             <Fact
               label="Last bundle"
@@ -174,7 +174,7 @@ export default function StationDetail({ station: s, data, byNo, onSelect, onClos
               hint={s.cycle_min ? `usually every ${Math.round(s.cycle_min)} min` : s.idle_min != null ? `${s.idle_min} min ago` : ""}
             />
             <Fact
-              label="Lost time"
+              label="NPT today"
               value={`${s.npt_minutes || 0} min`}
               hint={`${s.defects || 0} defect${s.defects === 1 ? "" : "s"} at QC`}
             />
@@ -236,7 +236,8 @@ export default function StationDetail({ station: s, data, byNo, onSelect, onClos
                 </div>
               </div>
               <p className="mt-2 text-[11px] text-slate-500">
-                Learned from where each bundle was scanned next. Waiting counts are estimates (≈).
+                Learned from where each bundle was scanned next. WIP = bundles the feeder has passed today that this station
+                has not passed yet.
               </p>
             </section>
           ) : null}

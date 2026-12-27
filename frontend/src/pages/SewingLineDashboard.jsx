@@ -77,11 +77,11 @@ export default function SewingLineDashboard() {
           <p className="text-sm text-slate-600 mt-1">
             {cards
               ? "Every station's card, live from the machines."
-              : "Where the line is stuck now, where it will be stuck next hour, and why."}
+              : "Every machine's hour target, achieved, WIP and NPT — and what needs attention."}
           </p>
           <div className="mt-3 inline-flex rounded-xl border border-slate-200 bg-white p-1 text-sm">
             {[
-              ["flow", "Bottleneck view", Route],
+              ["flow", "Line map", Route],
               ["cards", "Station cards", LayoutGrid],
             ].map(([key, label, Icon]) => (
               <button

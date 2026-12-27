@@ -14,6 +14,12 @@ overlays the live machine data on the saved line layout:
   day's scans give the route between machines; bundles last seen at a feeder
   are the queue in front of the next station. Scans get missed, so queues are
   estimates (``move_on`` discounts bundles that never show up again).
+* **WIP** — the plain ledger the floor uses: when the station before passes a
+  bundle it is added to this station, and when this station passes it, it
+  comes off. So a bundle last scanned at a feeder today is WIP at that
+  feeder's next station (shared out when the feeder has more than one). No
+  discount for missed scans: a station whose following station does not scan
+  every bundle shows more WIP than is really on the table.
 * **Next hour** — each station's pace trend, what its feeders will send and
   what it can clear give the projected queue, starvation and shortfall.
 
@@ -493,6 +499,35 @@ def analyse(
         q["oldest_min"] = max(q["oldest_min"], keep[-1]["age"])
         q["from"].append({"machine_no": a, "bundles": len(keep)})
 
+    # WIP by the plain ledger: a bundle its previous station has passed today
+    # is added to a station; when the station passes it, it comes off. A
+    # bundle last scanned at A is therefore WIP at A's next station(s).
+    wip_raw: dict[int, dict] = {}
+    for bc, visits in paths_today.items():
+        a = visits[-1][1]
+        outs = nexts.get(a)
+        if not outs:
+            continue
+        total = sum(o["share"] for o in outs) or 1.0
+        pcs = qty.get(bc, 0)
+        for o in outs:
+            part = o["share"] / total
+            w = wip_raw.setdefault(o["machine_no"], {"bundles": 0.0, "pieces": 0.0, "from": defaultdict(float)})
+            w["bundles"] += part
+            w["pieces"] += pcs * part
+            w["from"][a] += part
+    wip: dict[int, dict] = {
+        b: {
+            "bundles": int(round(w["bundles"])),
+            "pieces": int(round(w["pieces"])),
+            "from": [
+                {"machine_no": a, "bundles": int(round(n))}
+                for a, n in sorted(w["from"].items(), key=lambda kv: -kv[1]) if round(n) >= 1
+            ],
+        }
+        for b, w in wip_raw.items()
+    }
+
     # ---- per station facts ---------------------------------------------
     stations: dict[int, dict] = {}
     for m in machines:
@@ -562,6 +597,7 @@ def analyse(
             "npt_minutes": day["npt_minutes"],
             "defects": int(defects.get(no, 0)),
             "queue": queue.get(no) or {"bundles": 0, "pieces": 0, "oldest_min": 0.0, "from": []},
+            "wip": wip.get(no) or {"bundles": 0, "pieces": 0, "from": []},
             "feeders": feeders.get(no, []),
             "nexts": nexts.get(no, []),
             "has_events": bool(by_machine.get(no)),
@@ -717,6 +753,8 @@ def analyse(
             },
             "waiting_bundles": sum(s["queue"]["bundles"] for s in stations.values()),
             "waiting_pieces": sum(s["queue"]["pieces"] for s in stations.values()),
+            "wip_bundles": sum(s["wip"]["bundles"] for s in stations.values()),
+            "wip_pieces": sum(s["wip"]["pieces"] for s in stations.values()),
             "npt_open": sum(1 for s in stations.values() if s["npt"]),
             "npt_minutes": _r(sum(s["npt_minutes"] for s in stations.values())),
         },
@@ -1037,6 +1075,7 @@ def _station_view(s: dict) -> dict:
         "npt_minutes": _r(s["npt_minutes"]),
         "defects": s["defects"],
         "queue": {**s["queue"], "oldest_min": _r(s["queue"]["oldest_min"])},
+        "wip": s["wip"],
         "feeders": [{"machine_no": x["machine_no"], "share": _r(x["share"], 2)} for x in s["feeders"]],
         "nexts": [{"machine_no": x["machine_no"], "share": _r(x["share"], 2)} for x in s["nexts"]],
         "status": s["status"],
