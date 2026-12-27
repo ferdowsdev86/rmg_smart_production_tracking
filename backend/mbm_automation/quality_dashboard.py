@@ -7,10 +7,10 @@ One response with:
              QC-pass against the ERP line target (day and expected-by-now)
 - hourly     per hour: pass target, passed, checked, defects, DHU
 - defects    defect-type Pareto with the 4M cause group of each type
-- operators  who made which mistake (operator + station), with the evidence
-             behind the likely cause
+- operators  who made which mistake (operator + station); every operator x
+             defect-type cell carries why it most likely happened and the
+             steps to take (the dashboard shows them when the cell is clicked)
 - machines   stations whose defects point at the machine
-- actions    a generated action plan, most urgent first
 - trend      the last N days
 
 Numbers come from day_qc_diffect / hour_quality_diffect — the same source and
@@ -475,7 +475,8 @@ class QualityDashboardView(APIView):
                 row = ops[(key, mid)] = {
                     "key": f"{key}@{mid}", "rfid": card, "machin_id": mid, "note": note,
                     "checked": 0, "defect": 0, "repaired": 0, "reject": 0,
-                    "types": defaultdict(int), "hours": defaultdict(int),
+                    "types": defaultdict(int),
+                    "type_hours": defaultdict(lambda: defaultdict(int)),
                 }
             return row
 
@@ -488,7 +489,7 @@ class QualityDashboardView(APIView):
         for r in day_defects:
             row = op_row(r["machin_id"], r["rfid"])
             row["types"][(r["sl"], r["code"], r["name"])] += r["qty"]
-            row["hours"][r["hour"]] += r["qty"]
+            row["type_hours"][r["sl"]][r["hour"]] += r["qty"]
 
         # history: on how many earlier days did this station / this card show
         # the same defect type?
@@ -514,9 +515,12 @@ class QualityDashboardView(APIView):
         except Exception:
             logger.exception("quality dashboard: HR lookup failed")
 
+        # the line's total of each defect type today
+        line_type_qty: dict[int, int] = defaultdict(int)
+        for (sl, _c, _n), qty in by_type.items():
+            line_type_qty[sl] += qty
+
         operators = []
-        shift_hours = hours[:slot_count]
-        late_hours = set(shift_hours[-2:]) | {h for h in hours if h not in shift_hours}
         for (key, mid), row in ops.items():
             typed = sum(row["types"].values())
             if row["defect"] <= 0 and typed <= 0:
@@ -531,89 +535,30 @@ class QualityDashboardView(APIView):
                     skill = lookup_skill_profile(profile.get("hr_associate_id"), profile.get("hr_temp_id"))
                 except Exception:
                     skill = None
-            top_types = [
-                {"sl": sl, "code": code, "name": name, "qty": qty, "category": _kb(code)[0]}
-                for (sl, code, name), qty in _top(row["types"], 4)
-            ]
             dhu = _pct(defect_count, row["checked"])
-            reasons = []   # [{kind, text}] — the evidence, strongest first
-            main = top_types[0] if top_types else None
-            action, owner, main_cat = "", "Line supervisor", OPERATOR
-            if main:
-                main_cat, cause, action = _kb(main["code"])
-                owner = CAUSE_OWNER[main_cat]
-                share = _pct(main["qty"], typed, 0)
-                reasons.append({
-                    "kind": main_cat,
-                    "text": (
-                        f"{share:.0f}% of this station's defects have no defect type — the cause cannot be traced."
-                        if main_cat == UNKNOWN
-                        else f"{main['name']} is {share:.0f}% of this station's defects — usual cause: {cause}."
-                    ),
-                })
-                # the same defect on this station on earlier days
-                m_days = len(hist_machine.get((mid, main["sl"]), ())) if mid else 0
-                c_days = len(hist_card.get((row["rfid"], main["sl"]), ())) if row["rfid"] else 0
-                others = machine_type_ops.get((mid, main["sl"]), set()) - {key}
-                if others:
-                    reasons.append({
-                        "kind": MACHINE,
-                        "text": "Another operator on the same station made the same defect today — points at the machine or the method, not one person.",
-                    })
-                    if main_cat == OPERATOR:
-                        owner = "Mechanic + Line supervisor"
-                if c_days >= 2:
-                    reasons.append({
-                        "kind": OPERATOR,
-                        "text": f"Same operator, same defect on {c_days} of the previous {days - 1} days — a repeating habit; coaching has not fixed it.",
-                    })
-                elif m_days >= 2:
-                    reasons.append({
-                        "kind": MACHINE if main_cat == MACHINE else "station",
-                        "text": f"This station showed the same defect on {m_days} of the previous {days - 1} days — a standing problem at the station.",
-                    })
-                elif not (c_days or m_days):
-                    reasons.append({"kind": "info", "text": "New today — not seen on this station in the previous days."})
-            npt = npt_by_machine.get(mid)
-            if mid and npt and npt["minutes"] >= 1:
-                reasons.append({
-                    "kind": MACHINE,
-                    "text": f"The machine had {npt['minutes']:.0f} min of NPT today ({', '.join(sorted(npt['categories'])) or 'stoppage'}) — check its setting after the stop.",
-                })
-            # QC saves carry the time of the CHECK; small counts say nothing
-            if typed >= 8 and len(row["hours"]) >= 1:
-                peak_h, peak_q = max(row["hours"].items(), key=lambda kv: kv[1])
-                late_q = sum(q for h, q in row["hours"].items() if h in late_hours)
-                if peak_q * 100 >= typed * 60:
-                    reasons.append({
-                        "kind": "time",
-                        "text": f"{_pct(peak_q, typed, 0):.0f}% of the defects were found in one hour of checking ({_hour_label(peak_h)}) — look at what changed in the bundles sewn just before (size, lot, thread, machine setting).",
-                    })
-                elif late_q * 100 >= typed * 50:
-                    reasons.append({
-                        "kind": "time",
-                        "text": "Half or more of the defects were found in the last hours of the shift — fatigue or rushing to reach the target.",
-                    })
-            if profile and skill is None:
-                reasons.append({"kind": OPERATOR, "text": "Not graded in the skill matrix — skill for this operation is unverified."})
-            elif skill and (skill.get("process_grade") or skill.get("avg_efficiency")):
-                eff = skill.get("avg_efficiency")
-                grade = skill.get("process_grade")
-                if eff is not None and eff < 60:
-                    reasons.append({
-                        "kind": OPERATOR,
-                        "text": f"Skill matrix: grade {grade or '—'}, average efficiency {eff}% — a low-skill operator on this operation.",
-                    })
-            if row["note"]:
-                reasons.append({"kind": "info", "text": row["note"] + "."})
+            who = profile.get("operator_name") or ""
+            npt = npt_by_machine.get(mid) if mid else None
+            cells = {}
+            for (sl, code, name), qty in row["types"].items():
+                if qty <= 0:
+                    continue
+                cells[str(sl)] = _cell(
+                    sl=sl, code=code, name=name, qty=qty, typed=typed, who=who, mid=mid,
+                    line_qty=line_type_qty.get(sl, 0),
+                    hours=row["type_hours"].get(sl, {}),
+                    card_days=len(hist_card.get((row["rfid"], sl), ())) if row["rfid"] else 0,
+                    station_days=len(hist_machine.get((mid, sl), ())) if mid else 0,
+                    shared=bool(machine_type_ops.get((mid, sl), set()) - {key}),
+                    npt=npt, skill=skill, has_profile=bool(profile), note=row["note"],
+                    pending=max(0, defect_count - row["repaired"]), prev_days=days - 1,
+                )
 
             operators.append(
                 {
                     "key": row["key"],
-                    "operator_name": profile.get("operator_name") or "",
+                    "operator_name": who,
                     "operator_id": profile.get("hr_associate_id") or profile.get("hr_temp_id") or "",
                     "designation": profile.get("operator_designation") or "",
-                    "photo_url": profile.get("operator_photo_url"),
                     "identified": bool(profile),
                     "machin_id": mid,
                     "machine_type": machine_type.get(mid, ""),
@@ -625,15 +570,10 @@ class QualityDashboardView(APIView):
                     "dhu_pct": dhu,
                     "line_share_pct": _pct(defect_count, T["defect"], 1),
                     "dhu_rag": _rag_dhu(dhu, row["checked"]),
-                    "top_types": top_types,
-                    "types": {str(sl): qty for (sl, _c, _n), qty in row["types"].items()},
-                    "by_hour": {str(h): q for h, q in sorted(row["hours"].items())},
                     "skill_grade": (skill or {}).get("process_grade"),
                     "skill_efficiency": (skill or {}).get("avg_efficiency"),
-                    "main_category": main_cat,
-                    "reasons": reasons,
-                    "action": action,
-                    "owner": owner,
+                    "types": {k: c["qty"] for k, c in cells.items()},
+                    "cells": cells,
                 }
             )
         operators.sort(key=lambda r: (-r["defect"], -r["defect_types_qty"], -r["dhu_pct"]))
@@ -709,8 +649,6 @@ class QualityDashboardView(APIView):
         kpi["prev_pass_pct"] = _pct(sum(t["passed"] for t in prev_days), prev_checked, 1)
         kpi["prev_days"] = len(prev_days)
 
-        actions = _action_plan(kpi, hourly, defect_types, operators, machines, is_today, untyped)
-
         return Response(
             {
                 "date": on_date.isoformat(),
@@ -730,109 +668,99 @@ class QualityDashboardView(APIView):
                 "operators": operators,
                 "machines": machines,
                 "styles": styles,
-                "actions": actions,
                 "trend": trend,
             }
         )
 
 
-def _action_plan(kpi, hourly, defect_types, operators, machines, is_today, untyped) -> list[dict]:
-    """What to do first — built from today's figures, most urgent first."""
-    plan: list[dict] = []
+def _cell(*, sl, code, name, qty, typed, who, mid, line_qty, hours, card_days, station_days,
+          shared, npt, skill, has_profile, note, pending, prev_days) -> dict:
+    """One operator x defect-type cell: why it most likely happened (the
+    evidence in the data) and exactly what to do about it, step by step."""
+    cat, cause, action = _kb(code)
+    owner = CAUSE_OWNER[cat]
+    person = who or "the operator"
+    station = f"station {mid}" if mid else "the station"
+    piece = "piece" if qty == 1 else "pieces"
 
-    def add(priority, area, title, evidence, action, owner):
-        plan.append({"priority": priority, "area": area, "title": title,
-                     "evidence": evidence, "action": action, "owner": owner})
+    why = []      # [{kind, text}]
+    steps = []    # [{who, text}]
 
-    if not kpi["checked"]:
-        return plan
+    if cat == UNKNOWN:
+        why.append({"kind": UNKNOWN, "text": f"{qty} defective {piece} were saved without a defect type, so the cause cannot be traced."})
+        steps.append({"who": "Line QC", "text": f"Select the defect type on every defect found from {station} — start with the next bundle."})
+        steps.append({"who": "Line supervisor", "text": f"Look at the defective {piece} on the repair table with {person} and name the defect together."})
+    else:
+        why.append({"kind": cat, "text": f"Usual cause of {name}: {cause}."})
+        steps.append({
+            "who": "Line supervisor",
+            "text": f"Go to {station} now and show {person} the {qty} defective {piece} of {name}. "
+                    "Do not let the next bundle start until the first piece of it is checked.",
+        })
+        for part in [p.strip() for p in action.split(";") if p.strip()]:
+            text = part[0].upper() + part[1:]
+            is_mech = text.lower().startswith("mechanic to ")
+            if is_mech:
+                text = text[len("mechanic to "):]
+                text = text[0].upper() + text[1:]
+            steps.append({"who": "Mechanic" if is_mech else owner, "text": text + "."})
 
-    # 1. the line as a whole
-    if kpi["dhu_pct"] > DHU_AMBER:
-        add("high", "Line", f"Line DHU {kpi['dhu_pct']:.2f}% — above the {DHU_AMBER:.0f}% red limit",
-            f"{kpi['defect']} defects in {kpi['checked']} checked pieces.",
-            "Hold a 10-minute line meeting now with supervisor, QC and mechanic; put an in-line check on the top stations below until the DHU is back under the limit.",
-            "Quality manager")
-    elif kpi["dhu_pct"] > DHU_LIMIT:
-        add("medium", "Line", f"Line DHU {kpi['dhu_pct']:.2f}% — above the {DHU_LIMIT:.0f}% target",
-            f"{kpi['defect']} defects in {kpi['checked']} checked pieces.",
-            "Line QC to increase in-line checks at the top defect stations for the next two hours.",
-            "Line QC")
+    if shared:
+        why.append({"kind": MACHINE, "text": "Another operator on the same station made the same defect today — it points at the machine or the method, not at one person."})
+        steps.append({"who": "Mechanic", "text": f"Check the machine at {station} before coaching anyone — two operators made the same defect on it today."})
+    # a stoppage can upset the stitch; it does not explain a skipped step,
+    # a marking error or a fabric fault
+    if npt and npt["minutes"] >= 1 and cat in (MACHINE, OPERATOR):
+        cats = ", ".join(sorted(npt["categories"])) or "stoppage"
+        why.append({"kind": MACHINE, "text": f"The machine was stopped {npt['minutes']:.0f} min today ({cats})."})
+        steps.append({"who": "Mechanic", "text": "Re-check needle, tension and feed setting — the defect may have started after today's stoppage."})
+    if card_days >= 2:
+        why.append({"kind": OPERATOR, "text": f"Same operator, same defect on {card_days} of the previous {prev_days} days — a repeating habit that coaching has not fixed."})
+        steps.append({"who": "Line supervisor", "text": f"Repeat case: plan a re-training of {person} on this operation, or move them to another operation, and note it in the skill matrix."})
+    elif station_days >= 2:
+        why.append({"kind": "station", "text": f"This station showed the same defect on {station_days} of the previous {prev_days} days — a standing problem at the station."})
+        steps.append({"who": "IE", "text": f"Review the method, guide / attachment and work aid at {station} — the defect keeps coming back here."})
+    elif not (card_days or station_days):
+        why.append({"kind": "info", "text": "New today — not seen on this station or operator in the previous days. Look for what changed today (style, size, thread, bundle lot, machine setting)."})
+    elif card_days == 1 or station_days == 1:
+        why.append({"kind": "info", "text": "Seen once before in the previous days."})
 
-    # 2. the few defect types that make most of the defects
-    vital = [d for d in defect_types if d["cum_pct"] - d["share_pct"] < 80 and d["category"] != UNKNOWN]
-    for d in vital[:3]:
-        rising = d["prev_per_100"] and d["per_100"] > d["prev_per_100"] * 1.3
-        add("high" if d["share_pct"] >= 25 else "medium", CAUSE_LABEL[d["category"]],
-            f"{d['name']} — {d['qty']} pcs ({d['share_pct']:.0f}% of defects)",
-            f"{d['per_100']:.2f} per 100 checked"
-            + (f", up from {d['prev_per_100']:.2f} over the previous days" if rising else "")
-            + f". Usual cause: {d['cause']}.",
-            d["action"] + ".", d["owner"])
+    if hours:
+        ordered = sorted(hours.items())
+        peak_h, peak_q = max(ordered, key=lambda kv: kv[1])
+        if qty >= 6 and peak_q * 100 >= qty * 60 and len(ordered) > 1:
+            why.append({"kind": "time", "text": f"{peak_q} of the {qty} were found in one hour of checking ({_hour_label(peak_h)}) — look at the bundles sewn just before that."})
+    if line_qty and qty * 100 >= line_qty * 50 and line_qty >= 4:
+        why.append({"kind": "info", "text": f"This one station makes {_pct(qty, line_qty, 0):.0f}% of the line's {name} today — fixing it here removes most of this defect."})
+    eff = (skill or {}).get("avg_efficiency")
+    if has_profile and skill is None:
+        why.append({"kind": OPERATOR, "text": "The operator is not graded in the skill matrix — skill for this operation is unverified."})
+        steps.append({"who": "IE", "text": f"Grade {person} on this operation in the skill matrix."})
+    elif eff is not None and eff < 60:
+        why.append({"kind": OPERATOR, "text": f"Skill matrix average efficiency is {eff}% — a low-skill operator on this operation."})
+        steps.append({"who": "Line supervisor", "text": f"Give {person} hands-on coaching on this operation; keep a skilled operator beside them until the defect stops."})
+    if note:
+        why.append({"kind": "info", "text": note + "."})
+        if not who:
+            steps.append({"who": "Line supervisor", "text": f"Find out who sewed at {station} today and make sure they punch their card on the machine."})
 
-    # 3. the operators / stations behind most of it
-    floor_qty = max(3, int(kpi["defect"] * 0.10))
-    covered_machines = set()
-    for o in [o for o in operators if o["defect"] >= floor_qty][:3]:
-        covered_machines.add(o["machin_id"])
-        who = o["operator_name"] or f"Station {o['machin_id'] or '—'} (operator not identified)"
-        main = o["top_types"][0] if o["top_types"] else None
-        repeat = any("repeating habit" in r["text"] for r in o["reasons"])
-        add("high" if o["line_share_pct"] >= 20 or repeat else "medium", "Operator",
-            f"{who} — {o['defect']} defects ({o['line_share_pct']:.0f}% of the line)",
-            (f"Mostly {main['name']} ({main['qty']}). " if main else "")
-            + f"Station {o['machin_id'] or '—'} {o['machine_type']}".strip()
-            + f", DHU {o['dhu_pct']:.2f}% on {o['checked']} checked.",
-            (o["action"] + ". " if o["action"] else "")
-            + ("Repeat case — plan a re-training / operation change." if repeat
-               else "Supervisor to watch the next bundle at the machine and correct on the spot."),
-            o["owner"])
+    if pending > 0:
+        steps.append({"who": "Line supervisor", "text": f"{pending} defective piece{'s' if pending != 1 else ''} from this station {'are' if pending != 1 else 'is'} still waiting for repair — clear before the shift ends."})
+    if cat != UNKNOWN:
+        steps.append({"who": "Line QC", "text": f"Check the next 2 bundles from {station} 100% for {name}. Close the action when both are clean; if it shows again, stop the station and call the quality manager."})
 
-    # 4. machines
-    for m in [m for m in machines if m["machine_defect"] >= 3 and m["machin_id"] not in covered_machines][:2]:
-        types = ", ".join(f"{t['name']} ({t['qty']})" for t in m["top_types"])
-        add("high" if m["repeat_days"] >= 2 else "medium", "Machine",
-            f"Machine {m['machin_id']} {m['machine_type']} — {m['machine_defect']} machine-type defects",
-            types + (f"; same defect on {m['repeat_days']} earlier days" if m["repeat_days"] else "")
-            + (f"; {m['npt_minutes']} min NPT today" if m["npt_minutes"] else "") + ".",
-            "Mechanic to check needle, tension, feed and timing and sign off before the next bundle.",
-            "Mechanic")
-
-    # 5. repair backlog and rejects
-    if kpi["pending"] > 0:
-        add("high" if kpi["pending"] * 100 >= kpi["defect"] * 30 and kpi["pending"] >= 5 else "medium", "Repair",
-            f"{kpi['pending']} defective pieces not yet repaired",
-            f"{kpi['repaired']} of {kpi['defect']} found defects have come back as pass ({kpi['repair_pct']:.0f}%).",
-            "Clear the repair table before the shift ends — these pieces are not in today's output yet.",
-            "Line supervisor")
-    if kpi["reject"] > 0:
-        add("medium", "Reject", f"{kpi['reject']} pieces rejected ({kpi['reject_pct']:.2f}%)",
-            "Rejects cannot be repaired and reduce the order quantity.",
-            "Review each reject with cutting for a replacement panel and record the cause.",
-            "Quality manager")
-
-    # 6. hours where quality slipped
-    bad = [h for h in hourly if h["complete"] and h["checked"] >= 10 and h["dhu_pct"] > DHU_AMBER]
-    if bad:
-        add("medium", "Time", "DHU above the red limit in " + ", ".join(h["label"] for h in bad[:4]),
-            "; ".join(f"{h['label']}: {h['dhu_pct']:.1f}%" for h in bad[:4]) + ".",
-            "Check what changed in these hours — style or size change, new bundle lot, operator change, after-lunch start.",
-            "Line QC")
-
-    # 7. QC pass against target
-    if kpi["expected_by_now"] and kpi["gap"] < 0 and kpi["ach_pct"] < 90:
-        add("medium", "Output", f"QC pass is {abs(kpi['gap'])} pcs behind the target",
-            f"{kpi['passed']} passed against {kpi['expected_by_now']} expected {'by now' if is_today else 'for the day'} ({kpi['ach_pct']:.0f}%).",
-            "Check whether pieces are waiting at the QC table or in repair before pushing the line for speed.",
-            "Line supervisor")
-
-    if untyped > 0:
-        add("low", "Data", f"{untyped} defects saved without a defect type",
-            "Without the type the cause cannot be traced.",
-            "Ask QC to select the defect type on every defect.", "Line QC")
-
-    order = {"high": 0, "medium": 1, "low": 2}
-    plan.sort(key=lambda a: order[a["priority"]])
-    for i, a in enumerate(plan, 1):
-        a["no"] = i
-    return plan
+    repeat = card_days >= 2 or station_days >= 2
+    big = line_qty and qty * 100 >= line_qty * 50 and qty >= 5
+    priority = "high" if (repeat or big or qty >= 10) else "medium" if qty >= 3 else "low"
+    return {
+        "sl": sl, "code": code, "name": name, "qty": qty,
+        "share_of_operator_pct": _pct(qty, typed, 0),
+        "share_of_line_type_pct": _pct(qty, line_qty, 0),
+        "line_type_qty": line_qty,
+        "category": cat, "category_label": CAUSE_LABEL[cat], "cause": cause,
+        "owner": "Mechanic + " + owner if shared and cat == OPERATOR else owner,
+        "priority": priority,
+        "hours": [{"label": _hour_label(h), "qty": q} for h, q in sorted(hours.items())],
+        "card_days": card_days, "station_days": station_days,
+        "why": why, "steps": [{"no": i, **st} for i, st in enumerate(steps, 1)],
+    }
