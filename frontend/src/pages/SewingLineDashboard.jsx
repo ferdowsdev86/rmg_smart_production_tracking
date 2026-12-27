@@ -1,9 +1,10 @@
 import { useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
-import { Calendar, RefreshCw } from "lucide-react";
+import { Calendar, LayoutGrid, RefreshCw, Route } from "lucide-react";
 
 import { CardSkeleton } from "../components/LoadingSkeleton";
+import LineFlowDashboard from "../components/lineflow/LineFlowDashboard";
 import { SewingLineBoard } from "../components/sewing/SewingLineBoard";
 import api from "../lib/api";
 import { useAuthStore } from "../store/useAuthStore";
@@ -19,6 +20,9 @@ function localDateString(d = new Date()) {
 export default function SewingLineDashboard() {
   const token = useAuthStore((s) => s.accessToken);
   const [logDate, setLogDate] = useState(() => localDateString());
+  // "flow" = bottleneck analysis for supervisors; "cards" = the station cards
+  const [view, setView] = useState("flow");
+  const cards = view === "cards";
 
   const { data: lineList, isLoading: linesLoading, isError: linesError } = useQuery({
     queryKey: ["sewing-lines"],
@@ -39,7 +43,7 @@ export default function SewingLineDashboard() {
   const isToday = logDate === localDateString();
 
   // Instant refresh when QC / production actions land.
-  useSewingBoardSocket(!!token && isToday);
+  useSewingBoardSocket(!!token && isToday && cards);
 
   const {
     data,
@@ -57,23 +61,42 @@ export default function SewingLineDashboard() {
           timeout: 30_000,
         })
         .then((r) => r.data),
-    enabled: !!token && !!active,
-    refetchInterval: isToday ? 3_000 : false,
+    enabled: !!token && !!active && cards,
+    refetchInterval: isToday && cards ? 3_000 : false,
     refetchIntervalInBackground: true,
     retry: 1,
   });
 
-  const dashboardBootLoading = !!active && isLoading && !data;
+  const dashboardBootLoading = cards && !!active && isLoading && !data;
 
   return (
     <div className="mx-auto max-w-[min(100%,90rem)] space-y-6 px-1">
-      <header className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
+      <header className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
         <div>
           <h1 className="text-2xl font-semibold text-slate-900">Sewing line dashboard</h1>
           <p className="text-sm text-slate-600 mt-1">
-            GSD-style layout · <code className="text-xs">line_layout</code> + live{" "}
-            <code className="text-xs">sewing_log</code>
+            {cards
+              ? "Every station's card, live from the machines."
+              : "Where the line is stuck now, where it will be stuck next hour, and why."}
           </p>
+          <div className="mt-3 inline-flex rounded-xl border border-slate-200 bg-white p-1 text-sm">
+            {[
+              ["flow", "Bottleneck view", Route],
+              ["cards", "Station cards", LayoutGrid],
+            ].map(([key, label, Icon]) => (
+              <button
+                key={key}
+                type="button"
+                onClick={() => setView(key)}
+                className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg px-3 py-1.5 font-medium ${
+                  view === key ? "bg-slate-900 text-white" : "text-slate-600 hover:text-slate-900"
+                }`}
+              >
+                <Icon className="h-4 w-4" aria-hidden />
+                {label}
+              </button>
+            ))}
+          </div>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <label className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm">
@@ -107,15 +130,17 @@ export default function SewingLineDashboard() {
               {active.label}
             </span>
           ) : null}
-          <button
-            type="button"
-            onClick={() => refetch()}
-            disabled={!active || isFetching}
-            className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm hover:bg-slate-50 disabled:opacity-50"
-          >
-            <RefreshCw className={`h-4 w-4 ${isFetching ? "animate-spin" : ""}`} />
-            Refresh
-          </button>
+          {cards ? (
+            <button
+              type="button"
+              onClick={() => refetch()}
+              disabled={!active || isFetching}
+              className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm hover:bg-slate-50 disabled:opacity-50"
+            >
+              <RefreshCw className={`h-4 w-4 ${isFetching ? "animate-spin" : ""}`} />
+              Refresh
+            </button>
+          ) : null}
         </div>
       </header>
 
@@ -128,7 +153,7 @@ export default function SewingLineDashboard() {
             ))}
           </div>
         </div>
-      ) : linesError || isError ? (
+      ) : linesError || (cards && isError) ? (
         <div className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800">
           <p className="font-medium">Could not load sewing line dashboard.</p>
           <p className="mt-1 text-red-700">
@@ -148,6 +173,14 @@ export default function SewingLineDashboard() {
         </div>
       ) : !lines.length ? (
         <p className="text-sm text-slate-600">No rows in <code>line_layout</code> yet.</p>
+      ) : !cards ? (
+        <LineFlowDashboard
+          key={`${active.floor}-${active.line_no}-${logDate}`}
+          line={active}
+          logDate={logDate}
+          isToday={isToday}
+          enabled={!!token}
+        />
       ) : (
         <>
           <SewingLineBoard data={data} />
