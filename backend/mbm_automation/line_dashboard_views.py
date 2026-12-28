@@ -787,6 +787,7 @@ class FloorOverviewView(APIView):
         # the machine, per style) ÷ worked minutes (punch; clock when none)
         machine_eff: dict[str, dict] = {}
         machine_eff_summary: dict = {}
+        line_station_plans: list[dict] = []
         try:
             from mbm_automation import machine_efficiency as _me
 
@@ -822,15 +823,25 @@ class FloorOverviewView(APIView):
                 else:
                     worked_min[m] = (clock_min, "clock")
 
+            layout_index = _me.build_index(
+                _me.load_layout_rows(machines_by_line.keys(), on_date)
+            )
             machine_eff = _me.compute(
                 machines=line_of_machine,
                 pieces=machine_style_hour,
-                index=_me.build_index(_me.load_layout_rows(machines_by_line.keys(), on_date)),
+                index=layout_index,
                 worked=worked_min,
                 last_style=machine_last_style,
                 line_last_style=line_last_style,
             )
             machine_eff_summary = _me.summarise(machine_eff)
+            # the layout each line is listed by: stations in line order
+            line_station_plans = _me.station_plans(
+                index=layout_index,
+                machines=line_of_machine,
+                per_machine=machine_eff,
+                line_last_style=line_last_style,
+            )
         except Exception:
             pass
 
@@ -857,6 +868,7 @@ class FloorOverviewView(APIView):
                 "machine_hours": machine_hours,
                 "machine_eff": machine_eff,
                 "machine_eff_summary": machine_eff_summary,
+                "line_station_plans": line_station_plans,
                 "performers": performers,
                 "efficiency": efficiency,
                 "npt": {

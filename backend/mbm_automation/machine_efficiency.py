@@ -41,22 +41,20 @@ def style_key(value: Any) -> str:
     return " ".join(str(value or "").split()).upper()
 
 
-def machine_slots(result: dict | None) -> dict[int, dict]:
-    """``{machine no: station info}`` from one saved layout ``result``.
-
-    A machine that sits on more than one position does all of them: its
-    processes are joined, the SMVs added and the smaller target kept.
-    """
+def layout_slots(result: dict | None) -> list[dict]:
+    """Every position of one saved layout ``result`` in line order — also
+    the ones without a machine: station, process(es), SMV and hour target
+    (the line target × the position's share of a shared process)."""
     result = result if isinstance(result, dict) else {}
     target = _num(result.get("target_per_hour"))
-    out: dict[int, dict] = {}
+    out: list[dict] = []
     for slot in result.get("operators") or []:
         if not isinstance(slot, dict):
             continue
         try:
             machine_no = int(str(slot.get("machine_no") or "").strip())
         except ValueError:
-            continue
+            machine_no = None
         ops = [
             {
                 "name": str(o.get("operation_name") or "").strip(),
@@ -69,19 +67,40 @@ def machine_slots(result: dict | None) -> dict[int, dict]:
         load = _num(slot.get("smv_load"))
         count = max(1, int(_num(slot.get("operator_count")) or 1))
         share = min(1.0, load / smv) if smv > 0 and load > 0 else 1.0 / count
-        info = {
-            "station_no": slot.get("station_no"),
-            "layout_id": slot.get("layout_id"),
-            "machine_type": str(slot.get("machine_type") or ""),
-            "operations": ops,
-            "smv": round(smv, 3),
-            "target_per_hour": round(target * share, 1) if target > 0 else 0.0,
-        }
+        out.append(
+            {
+                "slot_no": slot.get("slot_no"),
+                "station_no": slot.get("station_no"),
+                "layout_id": slot.get("layout_id"),
+                "machine_no": machine_no,
+                "machine_type": str(slot.get("machine_type") or ""),
+                "operations": ops,
+                "smv": round(smv, 3),
+                "target_per_hour": round(target * share, 1) if target > 0 else 0.0,
+            }
+        )
+    out.sort(key=lambda s: (_num(s["station_no"]), _num(s["slot_no"])))
+    return out
+
+
+def machine_slots(result: dict | None) -> dict[int, dict]:
+    """``{machine no: station info}`` from one saved layout ``result``.
+
+    A machine that sits on more than one position does all of them: its
+    processes are joined, the SMVs added and the smaller target kept.
+    """
+    out: dict[int, dict] = {}
+    for slot in layout_slots(result):
+        machine_no = slot["machine_no"]
+        if machine_no is None:
+            continue
+        info = {k: slot[k] for k in ("station_no", "layout_id", "machine_type", "smv", "target_per_hour")}
+        info["operations"] = list(slot["operations"])
         prev = out.get(machine_no)
         if prev is None:
             out[machine_no] = info
             continue
-        prev["operations"] = prev["operations"] + ops
+        prev["operations"] = prev["operations"] + info["operations"]
         prev["smv"] = round(prev["smv"] + info["smv"], 3)
         targets = [t for t in (prev["target_per_hour"], info["target_per_hour"]) if t > 0]
         prev["target_per_hour"] = min(targets) if targets else 0.0
@@ -104,6 +123,7 @@ def build_index(layout_rows: Iterable[dict]) -> dict[tuple[int, int, str], dict]
             "target_per_hour": round(_num(result.get("target_per_hour")), 1),
             "updated_at": str(row.get("updated_at") or ""),
             "machines": machine_slots(result),
+            "slots": layout_slots(result),
         }
         prev = index.get(key)
         if prev is None or entry["updated_at"] >= prev["updated_at"]:
@@ -290,6 +310,55 @@ def summarise(per_machine: dict[str, dict]) -> dict:
         "machines_with_unvalued_pcs": not_valued,
         "styles": sorted(styles.values(), key=lambda s: -s["pcs"]),
     }
+
+
+def station_plans(
+    *,
+    index: dict[tuple[int, int, str], dict],
+    machines: dict[int, tuple[int, int]],
+    per_machine: dict[str, dict],
+    line_last_style: dict[tuple[int, int], str] | None = None,
+) -> list[dict]:
+    """The line layout each line is listed by — one per line that has one.
+
+    The layout of the style the line sews NOW; when that style has none,
+    the layout of the style with the most pieces today; else the newest
+    layout saved for the line. ``stations`` are all its positions in line
+    order with their process(es), SMV, hour target and machine (or None).
+    """
+    line_last_style = line_last_style or {}
+    pcs: dict[tuple[int, int, str], int] = {}
+    for machine_no, line_key in machines.items():
+        for row in (per_machine.get(str(machine_no)) or {}).get("styles") or []:
+            key = (int(line_key[0]), int(line_key[1]), style_key(row["style"]))
+            pcs[key] = pcs.get(key, 0) + int(row["pcs"] or 0)
+
+    plans = []
+    for line_key in sorted({(int(f), int(ln)) for f, ln in machines.values()}):
+        layouts = {k[2]: v for k, v in index.items() if (k[0], k[1]) == line_key}
+        if not layouts:
+            continue
+        now = style_key(line_last_style.get(line_key))
+        if now in layouts:
+            skey = now
+        else:
+            sewn = [k for k in layouts if pcs.get((*line_key, k), 0) > 0]
+            if sewn:
+                skey = max(sewn, key=lambda k: pcs[(*line_key, k)])
+            else:
+                skey = max(layouts, key=lambda k: layouts[k]["updated_at"])
+        entry = layouts[skey]
+        plans.append(
+            {
+                "floor": line_key[0],
+                "line": line_key[1],
+                "style": entry["style_no"],
+                "obm_id": entry["obm_id"],
+                "target_per_hour": entry["target_per_hour"],
+                "stations": entry["slots"],
+            }
+        )
+    return plans
 
 
 def clock_minutes(now_wall, on_date, *, start_hour: int, day_minutes: int,
