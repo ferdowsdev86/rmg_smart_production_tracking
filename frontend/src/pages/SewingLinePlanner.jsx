@@ -1,7 +1,7 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import toast from "react-hot-toast";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import {
   ClipboardList,
   ListTree,
@@ -55,6 +55,71 @@ export default function SewingLinePlanner() {
 
   const update = (k) => (e) => setForm((f) => ({ ...f, [k]: e.target.value }));
 
+  // choose a style: its bulletin's manpower, efficiency and hours fill the form
+  function selectStyle(id) {
+    setStyleId(id);
+    setResult(null);
+    const s = styles.find((x) => String(x.obm_id) === String(id));
+    if (s)
+      setForm((f) => ({
+        ...f,
+        manpower: s.total_manpower || "",
+        efficiency: s.efficiency ? Math.round(s.efficiency) : "",
+        working_hours: s.planed_working_hour || "",
+      }));
+    return s;
+  }
+
+  // show a saved layout, with the inputs it was made from
+  function showSaved(d) {
+    setResult(d.result);
+    const inp = d.result.inputs || {};
+    setForm((f) => ({
+      ...f,
+      manpower: inp.manpower ?? f.manpower,
+      efficiency: inp.efficiency != null ? Math.round(inp.efficiency * 100) : f.efficiency,
+      working_hours: inp.working_hours ?? f.working_hours,
+      shape: inp.shape || f.shape,
+      arrange: inp.arrange || f.arrange,
+    }));
+    toast.success(`Loaded ${d.source}${d.layout_date ? ` · ${d.layout_date}` : ""}`);
+  }
+  const savedLayout = (s, id) =>
+    api
+      .get("/line-planner/erp/saved-layout/", {
+        params: { obm_id: Number(id), line_no: s?.line_id ?? 0, floor: s?.floor_id ?? 0, date: punchDate },
+      })
+      .then((r) => r.data);
+
+  // opened from a bulletin's "Layout" button (/line-layout?style=<obm id>): the
+  // style comes selected; a layout saved for it is shown at once, otherwise the
+  // form waits for Generate & assign
+  const [params] = useSearchParams();
+  const linkedStyle = params.get("style");
+  const opened = useRef(null);
+  const [opening, setOpening] = useState(false);
+  const [notSaved, setNotSaved] = useState(null); // style looked up and found without a saved layout
+  useEffect(() => {
+    if (!linkedStyle || opened.current === linkedStyle || !styles.length) return;
+    opened.current = linkedStyle;
+    const s = selectStyle(linkedStyle);
+    if (!s) {
+      setStyleId("");
+      toast.error("This style has no operation bulletin in this unit");
+      return;
+    }
+    setOpening(true);
+    savedLayout(s, linkedStyle)
+      .then((d) => {
+        if (opened.current !== linkedStyle) return;
+        if (d.saved && d.result) showSaved(d);
+        else setNotSaved(linkedStyle);
+      })
+      .catch(() => {})
+      .finally(() => setOpening(false));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [linkedStyle, styles.length]);
+
   const genMutation = useMutation({
     mutationFn: (assign) =>
       api
@@ -104,33 +169,13 @@ export default function SewingLinePlanner() {
   });
 
   const loadMutation = useMutation({
-    mutationFn: () =>
-      api
-        .get("/line-planner/erp/saved-layout/", {
-          params: {
-            obm_id: Number(styleId),
-            line_no: style?.line_id ?? 0,
-            floor: style?.floor_id ?? 0,
-            date: punchDate,
-          },
-        })
-        .then((r) => r.data),
+    mutationFn: () => savedLayout(style, styleId),
     onSuccess: (d) => {
       if (!d.saved || !d.result) {
         toast("No saved layout for this style yet");
         return;
       }
-      setResult(d.result);
-      const inp = d.result.inputs || {};
-      setForm((f) => ({
-        ...f,
-        manpower: inp.manpower ?? f.manpower,
-        efficiency: inp.efficiency != null ? Math.round(inp.efficiency * 100) : f.efficiency,
-        working_hours: inp.working_hours ?? f.working_hours,
-        shape: inp.shape || f.shape,
-        arrange: inp.arrange || f.arrange,
-      }));
-      toast.success(`Loaded ${d.source}${d.layout_date ? ` · ${d.layout_date}` : ""}`);
+      showSaved(d);
     },
     onError: (err) => toast.error(err?.response?.data?.detail || "Load failed"),
   });
@@ -230,16 +275,8 @@ export default function SewingLinePlanner() {
             <select
               value={styleId}
               onChange={(e) => {
-                setStyleId(e.target.value);
-                setResult(null);
-                const s = styles.find((x) => String(x.obm_id) === e.target.value);
-                if (s)
-                  setForm((f) => ({
-                    ...f,
-                    manpower: s.total_manpower || "",
-                    efficiency: s.efficiency ? Math.round(s.efficiency) : "",
-                    working_hours: s.planed_working_hour || "",
-                  }));
+                opened.current = linkedStyle; // a style picked by hand is not reopened from the link
+                selectStyle(e.target.value);
               }}
               className={inputCls}
             >
@@ -394,7 +431,13 @@ export default function SewingLinePlanner() {
         </>
       ) : (
         <div className="rounded-2xl border border-dashed border-slate-300 bg-white px-4 py-12 text-center text-sm text-slate-500">
-          Select a style and click <b>Generate &amp; assign</b> to build a balanced layout.
+          {opening ? (
+            "Looking for a saved layout…"
+          ) : style && notSaved === String(styleId) ? (
+            <>No layout is saved for <b>{style.stl_no}</b> yet — click <b>Generate &amp; assign</b> to build it, then <b>Save layout</b>.</>
+          ) : (
+            <>Select a style and click <b>Generate &amp; assign</b> to build a balanced layout.</>
+          )}
         </div>
       )}
     </div>
