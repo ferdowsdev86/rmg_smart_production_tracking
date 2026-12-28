@@ -8,7 +8,7 @@ export default function ShareMenu({ D, mach, date, view, chartRef }) {
 
   function exportCsv() {
     const hours = (D.hourly || []).map((s) => s.hour);
-    const head = ["machine", "operator", ...hours.map((h) => `${String(h).padStart(2, "0")}h`), "total", "avg_hr", "eff_pct", "defect", "reject", "npt_min", "status", "action"];
+    const head = ["machine", "operator", ...hours.map((h) => `${String(h).padStart(2, "0")}h`), "total", "avg_hr", "style", "process", "smv", "target_hr", "eff_pct", "defect", "reject", "npt_min", "status", "action"];
     const lines = [head.join(",")];
     for (const m of mach.machines) {
       lines.push([
@@ -17,7 +17,11 @@ export default function ShareMenu({ D, mach, date, view, chartRef }) {
         ...hours.map((h) => Number(m.byHour[String(h)]) || 0),
         m.total,
         Math.round(m.avg),
-        Math.round(m.eff),
+        `"${(m.layout?.current_style || "").replace(/"/g, "'")}"`,
+        `"${((m.layout?.styles || []).find((x) => x.mapped)?.operations || []).map((o) => o.name).join(" + ").replace(/"/g, "'")}"`,
+        m.layout?.smv ?? "",
+        m.targetBasis === "layout" ? Math.round(m.machineHourTarget) : "",
+        m.eff != null ? Math.round(m.eff) : "",
         m.defect,
         m.reject,
         m.nptMin,

@@ -138,12 +138,16 @@ export function deriveMachines(D, shift, rates, operators) {
   // target exists, fall back to the line-average machine rate.
   const doneHrs = Math.max(1, rates.completedHours || 1);
   const totalAllPcs = rows.reduce((a, r) => a + r.total, 0);
-  const machineHourTarget =
+  const lineHourTarget =
     rates.hourTarget > 0
       ? rates.hourTarget
       : totalAllPcs > 0
         ? totalAllPcs / runningCount / doneHrs
         : 0;
+  // Saved line layout (per style): the process on each machine, its SMV,
+  // the machine's own hour target and the ACTUAL efficiency
+  // (pieces × process SMV ÷ worked minutes). See machine_efficiency.py.
+  const layoutByMachine = D.machine_eff || {};
 
   const nowH = shift.nowH;
   const lastDoneH = shift.isToday ? nowH - 1 : hourList[hourList.length - 1];
@@ -156,7 +160,14 @@ export function deriveMachines(D, shift, rates, operators) {
       .map((h) => num(r.byHour[String(h)]));
     const doneHours = Math.max(1, completedVals.length);
     const avg = r.total / doneHours;
-    const eff = machineHourTarget > 0 ? (avg / machineHourTarget) * 100 : 0;
+    const layout = layoutByMachine[String(r.mid)] || null;
+    const layoutTarget = num(layout?.target_per_hour);
+    // hour target: the machine's own from the layout; the line hour target
+    // only while the machine is not placed in a saved layout
+    const machineHourTarget = layoutTarget > 0 ? layoutTarget : lineHourTarget;
+    const targetBasis = layoutTarget > 0 ? "layout" : "line";
+    const ach = machineHourTarget > 0 ? (avg / machineHourTarget) * 100 : 0;
+    const eff = layout && layout.eff_pct != null ? num(layout.eff_pct) : null;
     const lastHourOut = num(r.byHour[String(lastDoneH)]);
     const currentOut = num(r.byHour[String(nowH)]);
     const nptMin = nptByMachine.get(r.mid) || 0;
@@ -167,14 +178,14 @@ export function deriveMachines(D, shift, rates, operators) {
     if (open) status = "down";
     else if (!started) status = "notstarted";
     else if (shift.isToday && lastHourOut === 0 && currentOut === 0) status = "idle";
-    else if (machineHourTarget > 0 && eff < DASH.SLOW_PCT) status = "slow";
+    else if (machineHourTarget > 0 && ach < DASH.SLOW_PCT) status = "slow";
 
     // ACTION text
     let action = "On target ✓";
     if (open) action = `Down ${hhmm(minutesSince(open.start_at))} (${open.category}) → maintenance`;
     else if (!started) action = "No output today → check machine";
     else if (status === "idle") action = "No output this hour → supervisor";
-    else if (status === "slow") action = `Running at ${Math.round(eff)}% → supervisor visit`;
+    else if (status === "slow") action = `Running at ${Math.round(ach)}% of target → supervisor visit`;
     else if (lastHourOut > 0 && avg > 0 && lastHourOut < avg * 0.4)
       action = `Dropped ${Math.round((1 - lastHourOut / avg) * 100)}% last hour → supervisor`;
     if (num(q.defect) >= 2) action = `${action !== "On target ✓" ? action + " · " : ""}High defects (${q.defect}) → QC check`;
@@ -194,7 +205,11 @@ export function deriveMachines(D, shift, rates, operators) {
       byHour: r.byHour,
       total: r.total,
       avg,
-      eff,
+      eff, // actual SMV efficiency from the layout; null when it cannot be valued
+      ach, // average pcs/hr against the machine hour target
+      layout,
+      targetBasis,
+      hourTargets: layout?.hour_targets || {},
       lastHourOut,
       currentOut,
       status,
@@ -226,7 +241,7 @@ export function deriveMachines(D, shift, rates, operators) {
     }
     if (worst) bottleneck[h] = worst.mid;
   }
-  return { machines: out, machineHourTarget, bottleneck, runningCount };
+  return { machines: out, machineHourTarget: lineHourTarget, bottleneck, runningCount };
 }
 
 export function minutesSince(hhmmss) {
@@ -253,10 +268,10 @@ export function deriveAlerts(D, shift, rates, mach, health) {
         alerts.push({ id: `npt-${m.mid}`, sev: "red", text: `M${m.mid} down ${hhmm(mins)} (${m.nptOpen.category})`, owner: "Maintenance", since: `since ${m.nptOpen.start_at?.slice(0, 5)}` });
     }
     // below 50% for 2 consecutive completed hours
-    if (shift.isToday && m.total > 0 && mach.machineHourTarget > 0) {
+    if (shift.isToday && m.total > 0 && m.machineHourTarget > 0) {
       const h1 = num(m.byHour[String(shift.nowH - 1)]);
       const h2 = num(m.byHour[String(shift.nowH - 2)]);
-      const lim = mach.machineHourTarget * (DASH.SLOW_PCT / 100);
+      const lim = m.machineHourTarget * (DASH.SLOW_PCT / 100);
       if (shift.nowH - 2 >= shift.startH && h1 < lim && h2 < lim && (h1 > 0 || h2 > 0))
         alerts.push({ id: `slow-${m.mid}`, sev: "amber", text: `M${m.mid} below ${DASH.SLOW_PCT}% of hourly target for 2 hrs`, owner: "Supervisor", since: "" });
     }
