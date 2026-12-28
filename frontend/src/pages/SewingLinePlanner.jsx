@@ -320,7 +320,7 @@ export default function SewingLinePlanner() {
               tone={assignedCount >= result.manpower_used ? "text-emerald-700" : "text-slate-800"}
             />
             <Metric label="Line balance %" value={`${result.balance_pct}%`} tone={result.balance_pct >= 75 ? "text-emerald-700" : result.balance_pct >= 50 ? "text-amber-700" : "text-rose-700"} />
-            <Metric label="Bottleneck" value={result.bottleneck_position ? `Pos ${result.bottleneck_position}` : `Stn ${result.bottleneck_station}`} tone="text-rose-700" />
+            <Metric label="Bottleneck" value={`Stn ${result.bottleneck_station}`} tone="text-rose-700" />
           </div>
 
           <ArrangeNote result={result} />
@@ -341,7 +341,7 @@ export default function SewingLinePlanner() {
                 Line Layout
               </span>
               <div className="flex items-center justify-center gap-3 text-xs text-cyan-50">
-                <span>{result.style?.stl_no} · {result.style?.hr_line_name} · {operators.length} operators</span>
+                <span>{result.style?.stl_no} · {result.style?.hr_line_name} · {operators.length} {result.arranged_by === "bulletin" ? "stations" : "operators"}</span>
                 <label className="flex items-center gap-1">
                   <span className="uppercase tracking-wide">Punch date</span>
                   <input
@@ -493,15 +493,22 @@ function StationRow({ op, color, operator, operatorsLoading, editing, onEdit, li
       {/* Operation(s) + employee type */}
       <div className="min-w-0">
         {op.operations.map((o, i) => (
-          <div key={`${o.id}-${i}`} className="truncate text-[13px] leading-5 text-slate-700" title={`${o.operation_name} · ${o.smv}`}>
+          <div key={`${o.id}-${i}`} className="truncate text-[13px] leading-5 text-slate-700" title={`${o.operation_name} · ${o.smv}${o.also_at?.length ? ` · same process also at layout ${o.also_at.join(", ")}` : ""}`}>
             {o.operation_name}
+            {o.also_at?.length && op.operations.length > 1 ? <span className="ml-1.5 text-[10px] text-slate-400">also at {o.also_at.join(", ")}</span> : null}
           </div>
         ))}
         <div className="flex items-center gap-1 text-[9px] leading-3 text-slate-400">
           <span className={`rounded px-1 py-px font-semibold uppercase ${isHelper ? "bg-violet-100 text-violet-600" : "bg-sky-100 text-sky-700"}`}>
             {isHelper ? "Helper" : "Operator"}
           </span>
-          {shared ? <span>Stn {op.station_no} · opr {op.sub_index}/{op.operator_count}</span> : null}
+          {op.layout_id ? (
+            op.operations.length === 1 && op.operations[0].also_at?.length ? (
+              <span className="text-[10px] text-slate-500" title="The same process is also done at these layout IDs">also at {op.operations[0].also_at.join(", ")}</span>
+            ) : null
+          ) : shared ? (
+            <span>Stn {op.station_no} · opr {op.sub_index}/{op.operator_count}</span>
+          ) : null}
         </div>
       </div>
 
@@ -544,11 +551,19 @@ function MachineIcon({ badge }) {
 function ArrangeNote({ result }) {
   const ids = result.layout_ids;
   if (result.arranged_by === "bulletin") {
+    const ops = result.operators || [];
+    const multi = ops.filter((o) => (o.operations || []).length > 1).length;
+    const repeated = ops.filter((o) => (o.operations || []).some((x) => x.also_at?.length)).length;
     return (
       <div className="rounded-xl border border-sky-200 bg-sky-50 px-4 py-2 text-sm text-sky-900">
-        <b>Arranged as per the Operation Bulletin&apos;s Layout ID:</b> every operation row sits at the position its Layout ID
-        names ({result.manpower_used} positions). An operation written on several rows is one operation shared by those
-        operators, so its SMV counts once.
+        <b>Arranged as per the Operation Bulletin:</b> {result.station_count} layout IDs in the bulletin = {result.station_count}{" "}
+        stations, each at its Layout ID.{" "}
+        {multi ? `${multi} station${multi === 1 ? " has" : "s have"} more than one process. ` : ""}
+        {repeated
+          ? `${repeated} stations do a process that is also at other layout IDs ("also at …"); such a process counts once, so total SMV is ${result.total_smv}${
+              result.bulletin_smv_sum && result.bulletin_smv_sum !== result.total_smv ? ` (the bulletin's row total is ${result.bulletin_smv_sum})` : ""
+            }.`
+          : ""}
       </div>
     );
   }

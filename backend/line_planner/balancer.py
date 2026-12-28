@@ -179,37 +179,37 @@ def layout_from_bulletin(
     efficiency: float = 0.6,
     working_hours: float = 8.0,
 ) -> dict:
-    """Arrange the line exactly as the bulletin says: every operation row sits
-    at the position its Layout ID names.
+    """Arrange the line exactly as the bulletin says: one station per Layout ID.
 
-    The bulletin is written one row per operator, so an operation that needs
-    three operators appears on three rows with three layout ids — it is one
-    operation (its SMV counts once) shared by three positions. Two rows with
-    the same layout id are one position doing two operations.
+    * the bulletin has as many stations as it has different layout ids;
+    * rows that share a layout id are one station doing several processes;
+    * a process written on several layout ids appears at each of them — it is
+      one process (its SMV counts once) shared by those stations.
 
-    Returns what ``balance_line`` returns, plus ``operators`` (one per position,
-    in layout-id order, each with its ``layout_id``), ``bottleneck_position``
-    and ``arranged_by = "bulletin"``. Every row needs a layout id.
+    Returns what ``balance_line`` returns — ``station_no`` is the layout id —
+    plus ``operators`` (the stations in layout-id order, one operator each),
+    ``bulletin_smv_sum`` (the plain row total the bulletin prints) and
+    ``arranged_by = "bulletin"``. Every row needs a layout id.
     """
     if not operations or any(not o.get("layout_id") for o in operations):
         raise ValueError("every operation needs a layout id")
+    rows = sorted(operations, key=lambda o: (o["layout_id"], o.get("seq", 0)))
 
-    # operation -> the positions that do it, in layout order; numbered as stations
-    by_op: dict[tuple, list[int]] = {}
-    for o in sorted(operations, key=lambda o: (o["layout_id"], o.get("seq", 0))):
-        ids = by_op.setdefault(_same_operation(o), [])
+    # process -> the layout ids that do it
+    at: dict[tuple, list[int]] = {}
+    for o in rows:
+        ids = at.setdefault(_same_operation(o), [])
         if o["layout_id"] not in ids:
             ids.append(o["layout_id"])
-    station_of = {key: i + 1 for i, key in enumerate(by_op)}
 
-    total_smv = round(sum(key[3] for key in by_op), 4)
+    total_smv = round(sum(key[3] for key in at), 4)
     if total_smv <= 0:
         raise ValueError("total SMV must be greater than zero")
 
-    positions: dict[int, list[dict]] = {}
-    for o in sorted(operations, key=lambda o: (o["layout_id"], o.get("seq", 0))):
-        positions.setdefault(o["layout_id"], []).append(o)
-    n = len(positions)
+    by_layout: dict[int, list[dict]] = {}
+    for o in rows:
+        by_layout.setdefault(o["layout_id"], []).append(o)
+    n = len(by_layout)
 
     if not target_per_hour or target_per_hour <= 0:
         target_per_hour = n * 60.0 * efficiency / total_smv
@@ -218,20 +218,23 @@ def layout_from_bulletin(
 
     half = math.ceil(n / 2)
     slots = []
-    for i, (layout_id, ops) in enumerate(positions.items()):
-        first = _same_operation(ops[0])
-        sharing = by_op[first]
+    for i, (layout_id, ops) in enumerate(by_layout.items()):
+        sharing = at[_same_operation(ops[0])]
         slots.append({
             "slot_no": i + 1,
             "layout_id": layout_id,
-            "station_no": station_of[first],
-            "sub_index": sharing.index(layout_id) + 1,     # k-th operator of this operation
-            "operator_count": len(sharing),                # operators sharing it
+            "station_no": layout_id,
+            # the station's first process: which of its operators this is
+            "sub_index": sharing.index(layout_id) + 1,
+            "operator_count": len(sharing),
             "machine_type": ops[0].get("machine_type") or "",
-            "operations": ops,
+            # each process, with the other layout ids that also do it
+            "operations": [
+                {**o, "also_at": [x for x in at[_same_operation(o)] if x != layout_id]} for o in ops
+            ],
             "smv_total": round(sum(float(o.get("smv") or 0) for o in ops), 4),
-            # this operator's own share of the work at the position
-            "smv_load": round(sum(float(o.get("smv") or 0) / len(by_op[_same_operation(o)]) for o in ops), 4),
+            # this station's own share of the work
+            "smv_load": round(sum(float(o.get("smv") or 0) / len(at[_same_operation(o)]) for o in ops), 4),
             "row": "A" if i < half else "B",
             "side": "input" if i == 0 else ("output" if i == n - 1 else ""),
             "position": i,
@@ -247,34 +250,21 @@ def layout_from_bulletin(
     for s in slots:
         machine_requirement[s["machine_type"]] = machine_requirement.get(s["machine_type"], 0) + 1
 
-    stations = []
-    for key, ids in by_op.items():
-        mine = [s for s in slots if s["layout_id"] in ids]
-        stations.append({
-            "station_no": station_of[key],
-            "machine_type": key[2],
-            "operations": [o for o in mine[0]["operations"] if _same_operation(o) == key],
-            "operator_count": len(ids),
-            "layout_ids": ids,
-            "smv_total": round(key[3], 4),
-            "smv_load": round(key[3] / len(ids), 4),
-            "row": mine[0]["row"],
-            "side": mine[0]["side"],
-            "position": mine[0]["position"],
-            "is_bottleneck": worst["layout_id"] in ids,
-        })
+    keep = ("station_no", "layout_id", "machine_type", "operations", "smv_total", "smv_load",
+            "row", "side", "position", "is_bottleneck")
+    stations = [{**{k: s[k] for k in keep}, "operator_count": 1} for s in slots]
 
     return {
         "total_smv": total_smv,
+        "bulletin_smv_sum": round(sum(float(o.get("smv") or 0) for o in rows), 4),
         "target_per_hour": target_per_hour,
         "takt_time": takt_time,
         "working_hours": working_hours,
         "day_target": round(target_per_hour * working_hours),
         "manpower_used": n,
-        "station_count": len(stations),
+        "station_count": n,
         "balance_pct": round((sum(loads) / len(loads)) / max_load * 100, 1),
-        "bottleneck_station": worst["station_no"],
-        "bottleneck_position": worst["layout_id"],
+        "bottleneck_station": worst["layout_id"],
         "machine_requirement": machine_requirement,
         "stations": stations,
         "operators": slots,
