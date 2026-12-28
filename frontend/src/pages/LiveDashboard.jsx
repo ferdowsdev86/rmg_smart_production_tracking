@@ -98,9 +98,16 @@ export default function LiveDashboard() {
     queryKey: ["dash-staff", date],
     queryFn: () => api.get("/automation/floor_overview_staff/", { params: { date } }).then((r) => r.data),
     enabled: !!token,
-    refetchInterval: 60_000,
-    staleTime: 55_000,
+    // who is active on a machine right now comes from here — keep it fresh
+    refetchInterval: 30_000,
+    staleTime: 25_000,
   });
+  // who punched where: a new punch (someone took over a machine) reloads
+  // the people data at once, so their photo and skill show up
+  const punchKey = Object.entries(staffQ.data?.machines || {})
+    .map(([mid, rows]) => `${mid}:${rows.map((r) => r.operator_id).join("+")}`)
+    .sort()
+    .join(",");
 
   // per layout station: who the bulletin assigns, who works there, and
   // whether each has the skill (HR + skill matrix — slow, so refreshed rarely)
@@ -109,7 +116,7 @@ export default function LiveDashboard() {
     .map((p) => `${p.floor}:${p.line}:${p.obm_id}`)
     .join(",");
   const peopleQ = useQuery({
-    queryKey: ["dash-people", date, plansKey],
+    queryKey: ["dash-people", date, plansKey, punchKey],
     queryFn: () => api.get("/automation/floor_overview_people/", { params: { date, plans: plansKey } }).then((r) => r.data),
     enabled: !!token && !!D,
     refetchInterval: 120_000,

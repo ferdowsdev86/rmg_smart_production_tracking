@@ -1193,6 +1193,20 @@ def staff_punch_summary(on_date) -> tuple[dict[str, list[dict]], dict, dict[str,
     for log in qs:
         logs_by_machine[int(log.machin_id)].append(log)
 
+    from mbm_automation.station_people import operator_pieces
+
+    # bundle qty of every scan of the day (one batch query) so each
+    # operator's own output on a machine can be counted from their scans
+    qty_cache: dict[str, int] = {}
+    try:
+        qty_cache.update(
+            bulk_qty_for_barcodes(
+                [log.flag9 for mlogs in logs_by_machine.values() for log in mlogs]
+            )
+        )
+    except Exception:
+        pass
+
     machines: dict[str, list[dict]] = {}
     person_raw: dict[str, dict] = {}
     machine_raw: dict[str, dict] = {}
@@ -1251,6 +1265,11 @@ def staff_punch_summary(on_date) -> tuple[dict[str, list[dict]], dict, dict[str,
             brk = _break_seconds(work, end_dt)
             name = (profile or {}).get("operator_name") or _operator_display_name(uid)
             designation = (profile or {}).get("operator_designation") or "—"
+            pcs, pcs_by_hour = operator_pieces(
+                [(l.logged_at, l.flag9) for l in ulogs],
+                lambda f9: production_qty_for_flag9(f9, cache=qty_cache),
+                _sewing_wall_datetime,
+            )
             rows.append(
                 {
                     "operator_id": uid,
@@ -1259,6 +1278,9 @@ def staff_punch_summary(on_date) -> tuple[dict[str, list[dict]], dict, dict[str,
                     "in_time": in_display,
                     "out_time": out_display,
                     "still_in": still_in,
+                    # this operator's own output on this machine (their scans)
+                    "pcs": pcs,
+                    "pcs_by_hour": pcs_by_hour,
                     "working_seconds": work,
                     "working_display": _hm_display(work),
                     "actual_seconds": work - brk,
@@ -1431,7 +1453,16 @@ class FloorOverviewPeopleView(APIView):
             if (floor, line_no) in own_lines and (floor, line_no, obm_id) not in wanted:
                 wanted.append((floor, line_no, obm_id))
 
-        cache_key = (current_unit_id() or 0, on_date.isoformat(), tuple(wanted))
+        try:
+            staff = staff_punch_summary(on_date)[0]
+        except Exception:
+            staff = {}
+        # who is punched where is part of the key: when someone takes over a
+        # machine the answer is rebuilt at once (HR / skill lookups are cached)
+        punched = tuple(
+            sorted((str(mid), str(r.get("operator_id"))) for mid, rows in staff.items() for r in rows)
+        )
+        cache_key = (current_unit_id() or 0, on_date.isoformat(), tuple(wanted), punched)
         hit = _PEOPLE_CACHE.get(cache_key)
         if hit and (_time.time() - hit[0]) < _PEOPLE_CACHE_TTL_SECONDS:
             return Response(hit[1])
@@ -1457,11 +1488,6 @@ class FloorOverviewPeopleView(APIView):
                     row_employees[obm_id] = erp_bulletin.row_employees(obm_id) if ok else {}
                 except Exception:
                     row_employees[obm_id] = {}
-
-        try:
-            staff = staff_punch_summary(on_date)[0]
-        except Exception:
-            staff = {}
 
         payload = station_people.build(
             plans=plans,
