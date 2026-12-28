@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
-import { useQuery } from "@tanstack/react-query";
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { Maximize, Minimize, MonitorPlay, Route, ShieldCheck } from "lucide-react";
 
 import api from "../lib/api";
@@ -100,6 +100,21 @@ export default function LiveDashboard() {
     enabled: !!token,
     refetchInterval: 60_000,
     staleTime: 55_000,
+  });
+
+  // per layout station: who the bulletin assigns, who works there, and
+  // whether each has the skill (HR + skill matrix — slow, so refreshed rarely)
+  const plansKey = (D?.line_station_plans || [])
+    .filter((p) => p.obm_id)
+    .map((p) => `${p.floor}:${p.line}:${p.obm_id}`)
+    .join(",");
+  const peopleQ = useQuery({
+    queryKey: ["dash-people", date, plansKey],
+    queryFn: () => api.get("/automation/floor_overview_people/", { params: { date, plans: plansKey } }).then((r) => r.data),
+    enabled: !!token && !!D,
+    refetchInterval: 120_000,
+    staleTime: 60_000,
+    placeholderData: keepPreviousData,
   });
 
   // defect-type breakdown (existing drill endpoint)
@@ -234,7 +249,7 @@ export default function LiveDashboard() {
       ) : null}
 
       {!tv || tvPane === 1 ? (
-        <MachineHeatmap D={D} shift={shift} mach={mach} staff={staffQ.data} compactDefault={tv || view === "floor"} />
+        <MachineHeatmap D={D} shift={shift} mach={mach} staff={staffQ.data} people={peopleQ.data} peopleLoading={peopleQ.isLoading} compactDefault={tv || view === "floor"} />
       ) : null}
 
       {showMgmt ? (

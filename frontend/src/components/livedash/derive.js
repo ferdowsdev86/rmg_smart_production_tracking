@@ -168,6 +168,11 @@ export function deriveMachines(D, shift, rates, operators) {
     const targetBasis = layoutTarget > 0 ? "layout" : "line";
     const ach = machineHourTarget > 0 ? (avg / machineHourTarget) * 100 : 0;
     const eff = layout && layout.eff_pct != null ? num(layout.eff_pct) : null;
+    // target for the time worked so far (punch time, break taken off) and
+    // how far the machine is behind (−) or ahead (+) of it
+    const workedHrs = num(layout?.worked_min) / 60;
+    const targetSoFar = machineHourTarget > 0 && workedHrs > 0 ? machineHourTarget * workedHrs : 0;
+    const gap = targetSoFar > 0 ? r.total - targetSoFar : null;
     const lastHourOut = num(r.byHour[String(lastDoneH)]);
     const currentOut = num(r.byHour[String(nowH)]);
     const nptMin = nptByMachine.get(r.mid) || 0;
@@ -207,6 +212,9 @@ export function deriveMachines(D, shift, rates, operators) {
       avg,
       eff, // actual SMV efficiency from the layout; null when it cannot be valued
       ach, // average pcs/hr against the machine hour target
+      workedHrs,
+      targetSoFar,
+      gap,
       layout,
       targetBasis,
       hourTargets: layout?.hour_targets || {},

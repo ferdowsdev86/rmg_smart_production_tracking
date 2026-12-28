@@ -13,6 +13,7 @@ from mbm_automation.iotdatastore_views import IotDataStoreView
 from mbm_automation.line_dashboard_views import (
     ManHourCountFromView,
     FloorOverviewDetailView,
+    FloorOverviewPeopleView,
     FloorOverviewStaffView,
     FloorOverviewView,
     LineDayDashboardView,
@@ -99,6 +100,10 @@ urlpatterns = [
     path(
         "floor_overview_staff/",
         FloorOverviewStaffView.as_view(),
+    ),
+    path(
+        "floor_overview_people/",
+        FloorOverviewPeopleView.as_view(),
     ),
     path(
         "manhour/count_from/",

@@ -2,6 +2,7 @@ import { useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { ArrowDown, ArrowUp, ChevronRight, Minus, Search, X } from "lucide-react";
 
+import { resolveHrPhotoUrl } from "../../lib/hrPhoto";
 import { DASH } from "./config";
 import { hhmm, minutesSince } from "./derive";
 import { Panel, Spark, STATUS_PILL, fmt } from "./ui";
@@ -93,6 +94,134 @@ function StationBadge({ no }) {
 
 const sameStyle = (a, b) => String(a || "").replace(/\s+/g, " ").trim().toUpperCase() === String(b || "").replace(/\s+/g, " ").trim().toUpperCase();
 
+/* ---------- people: who is assigned, who is working, do they have the skill ---------- */
+
+function Avatar({ url, name }) {
+  const [bad, setBad] = useState(false);
+  const src = bad ? null : resolveHrPhotoUrl(url);
+  if (src) return <img src={src} alt="" loading="lazy" onError={() => setBad(true)} className="h-7 w-7 shrink-0 rounded-full object-cover ring-1 ring-slate-200" />;
+  return <span className="grid h-7 w-7 shrink-0 place-items-center rounded-full bg-slate-200 text-[11px] font-bold text-slate-600">{(name || "?").trim().charAt(0)}</span>;
+}
+
+const SKILL_TONE = {
+  green: "bg-emerald-100 text-emerald-800 ring-emerald-200",
+  yellow: "bg-amber-100 text-amber-800 ring-amber-200",
+  red: "bg-rose-100 text-rose-800 ring-rose-200",
+};
+const SKILL_ICON = { top: "✓", has: "✓", similar: "≈", none: "✕", ungraded: "?" };
+
+function skillTitle(skill) {
+  if (skill.reason === "top" || skill.reason === "has")
+    return `Skill matrix: graded on ${skill.matched_operation || "this process"}${skill.efficiency != null ? ` at ${skill.efficiency}%` : ""}${skill.reason === "top" ? " — their top skill" : ""}`;
+  if (skill.reason === "similar") return `Not graded on this process — similar skill: ${skill.matched_operation || "—"}${skill.efficiency != null ? ` (${skill.efficiency}%)` : ""}`;
+  if (skill.reason === "none") return `No skill for this process in the skill matrix${skill.top_skill ? ` · top skill: ${skill.top_skill}` : ""}`;
+  return "Not in the skill matrix (not graded)";
+}
+
+/** Does this person have the skill for the station's process? */
+function SkillBadge({ skill }) {
+  if (!skill) return null;
+  const showEff = skill.efficiency != null && skill.reason !== "none" && skill.reason !== "ungraded";
+  return (
+    <span className={`shrink-0 whitespace-nowrap rounded px-1 text-[9.5px] font-bold ring-1 ${SKILL_TONE[skill.level] || "bg-slate-100 text-slate-500 ring-slate-200"}`} title={skillTitle(skill)}>
+      {SKILL_ICON[skill.reason] || "?"} {skill.label}{showEff ? ` ${skill.efficiency}%` : ""}
+    </span>
+  );
+}
+
+const ROLE = {
+  both: ["Assigned · working", "bg-emerald-100 text-emerald-900 ring-emerald-300", "Assigned in the bulletin and working on this station"],
+  assigned: ["Assigned", "bg-indigo-100 text-indigo-900 ring-indigo-300", "Assigned to this process in the Operation Bulletin"],
+  working: ["Working", "bg-amber-100 text-amber-900 ring-amber-300", "Punched into this machine today"],
+};
+
+/** One person: photo, role, name, skill · card no., designation, in time, worked. */
+function PersonLine({ role, p, note }) {
+  const [label, cls, tip] = ROLE[role];
+  return (
+    <div className="flex items-center gap-1.5 py-0.5">
+      <Avatar url={p.photo_url} name={p.name} />
+      <div className="min-w-0 max-w-[290px] text-[9.5px] leading-tight">
+        <div className="flex items-center gap-1 whitespace-nowrap">
+          <span className={`rounded px-1 text-[8.5px] font-bold uppercase tracking-wide ring-1 ${cls}`} title={tip}>{label}</span>
+          <span className="max-w-[120px] truncate text-[10.5px] font-bold text-slate-800" title={p.name}>{p.name}</span>
+          <SkillBadge skill={p.skill} />
+        </div>
+        <div className="flex flex-wrap items-center gap-x-1 whitespace-nowrap text-slate-500">
+          {p.card_no ? <span className="font-semibold tabular-nums text-slate-600" title="Card / employee ID">{p.card_no}</span> : null}
+          {p.designation && p.designation !== "—" ? <span className="max-w-[90px] truncate">· {p.designation}</span> : null}
+          {p.in_time ? (
+            <span className="tabular-nums" title={`In ${p.in_time}${p.out_time && p.out_time !== "—" ? ` · out ${p.out_time}` : ""} · worked ${p.working_display || "—"}${p.actual_display ? ` (${p.actual_display} without break)` : ""}`}>
+              · In {p.in_time} <span className={`rounded px-1 font-bold ${p.still_in ? "bg-emerald-50 text-emerald-700" : "bg-slate-100 text-slate-600"}`}>{p.working_display}</span>
+            </span>
+          ) : null}
+          {note}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** The people of one row. ``info`` = a layout station ({assigned, working});
+    ``others`` = people on a machine outside the layout; ``staffRows`` = plain
+    punch rows used until the people data (photo, skill) has loaded. */
+function PeopleCell({ info, others, staffRows = [], hasMachine = true }) {
+  if (info) {
+    const working = info.working || [];
+    const same = working.find((w) => w.is_assigned);
+    const rest = working.filter((w) => w !== same);
+    const a = info.assigned;
+    return (
+      <>
+        {same ? (
+          <PersonLine role="both" p={same} />
+        ) : a ? (
+          <PersonLine
+            role="assigned"
+            p={a}
+            note={
+              !a.present ? (
+                <span className="font-bold text-rose-700">· not punched in today</span>
+              ) : a.at_machines?.length ? (
+                <span className="font-bold text-amber-700">· now at {a.at_machines.map((x) => `M${x}`).join(", ")}</span>
+              ) : null
+            }
+          />
+        ) : (
+          <div className="py-0.5 text-[9.5px] italic text-slate-400">No one assigned in the bulletin</div>
+        )}
+        {rest.map((w) => (
+          <PersonLine key={w.uid} role="working" p={w} />
+        ))}
+        {!working.length && hasMachine ? <div className="text-[9.5px] italic text-slate-400">No punch on this machine today</div> : null}
+      </>
+    );
+  }
+  if (others) {
+    if (!others.length) return <div className="text-[9.5px] italic text-slate-400">No punch on this machine today</div>;
+    return others.map((w) => (
+      <PersonLine
+        key={w.uid}
+        role="working"
+        p={w}
+        note={
+          w.assigned_station != null ? (
+            <span className="font-bold text-indigo-700" title={`The bulletin assigns this person to station ${w.assigned_station}: ${w.assigned_process || ""} — the skill shown is for that process`}>· assigned to St {w.assigned_station}</span>
+          ) : (
+            <span className="text-slate-400">· not assigned in the bulletin</span>
+          )
+        }
+      />
+    ));
+  }
+  if (!staffRows.length) return <div className="text-[9.5px] italic text-slate-400">No punch on this machine today</div>;
+  return staffRows.map((r) => (
+    <PersonLine key={r.operator_id} role="working" p={{ ...r, card_no: r.operator_id }} />
+  ));
+}
+
+const stationKey = (plan, slot) => `${plan.floor}-${plan.line}-${slot.slot_no ?? slot.station_no}`;
+
 const FILTERS = [
   { id: "all", label: "All" },
   { id: "running", label: "Running" },
@@ -103,7 +232,7 @@ const FILTERS = [
   { id: "defects", label: "Has defects" },
 ];
 
-export default function MachineHeatmap({ D, shift, mach, staff, compactDefault = false }) {
+export default function MachineHeatmap({ D, shift, mach, staff, people, peopleLoading = false, compactDefault = false }) {
   const [filter, setFilter] = useState("all");
   const [q, setQ] = useState("");
   const [sortBy, setSortBy] = useState("station");
@@ -140,6 +269,7 @@ export default function MachineHeatmap({ D, shift, mach, staff, compactDefault =
       if (filter === "defects" ? !(m.defect > 0) : filter !== "all" && m.status !== filter) return false;
       if (!k) return true;
       if (String(m.mid).includes(k) || (m.operator || "").toLowerCase().includes(k)) return true;
+      if ((staffMap?.[String(m.mid)] || []).some((r) => (r.name || "").toLowerCase().includes(k) || String(r.operator_id || "").toLowerCase().includes(k))) return true;
       return (m.layout?.styles || []).some((r) => (r.operations || []).some((o) => (o.name || "").toLowerCase().includes(k)));
     };
     const sorters = {
@@ -148,6 +278,7 @@ export default function MachineHeatmap({ D, shift, mach, staff, compactDefault =
       last: (a, b) => b.lastHourOut - a.lastHourOut,
       problems: (a, b) => (a.status === "running") - (b.status === "running") || b.defect - a.defect,
       machine: (a, b) => a.mid - b.mid,
+      gap: (a, b) => (a.gap ?? Infinity) - (b.gap ?? Infinity),
     };
     const list = baseMachines.filter(matches).sort(sorters[sortBy] || sorters.total);
     if (!byStation) return { rows: list, items: list.map((m) => ({ kind: "machine", m })) };
@@ -187,7 +318,7 @@ export default function MachineHeatmap({ D, shift, mach, staff, compactDefault =
       }
     }
     return { rows: shown, items: out };
-  }, [baseMachines, mach.machines, plans, byStation, filter, q, sortBy]);
+  }, [baseMachines, mach.machines, plans, byStation, filter, q, sortBy, staffMap]);
 
   const counts = useMemo(() => {
     const c = { all: baseMachines.length, defects: baseMachines.filter((m) => m.defect > 0).length };
@@ -200,11 +331,30 @@ export default function MachineHeatmap({ D, shift, mach, staff, compactDefault =
   const lineRunning = (D.totals?.active_stations || 0) > 0;
 
   // columns of the table, for the full-width group rows
-  const colCount = 1 + visibleHours.length + ((!showFuture && futureCount > 0) || showFuture ? 1 : 0) + 8;
+  const colCount = 2 + visibleHours.length + ((!showFuture && futureCount > 0) || showFuture ? 1 : 0) + 7;
+
+  // people of a row: a layout station, or a machine outside the layout
+  const infoFor = (item) => (item.slot && people?.stations ? people.stations[stationKey(item.plan, item.slot)] || null : null);
+  const othersFor = (mid) => (people?.machines ? people.machines[String(mid)] || null : null);
+  const peopleStats = useMemo(() => {
+    if (!people?.stations) return null;
+    const c = { manned: 0, same: 0, noSkill: 0, absent: 0 };
+    for (const v of Object.values(people.stations)) {
+      if (v.working?.length) {
+        c.manned += 1;
+        if (v.working.some((w) => w.is_assigned)) c.same += 1;
+        if (v.working.some((w) => w.skill?.reason === "none")) c.noSkill += 1;
+      }
+      if (v.assigned && !v.assigned.present) c.absent += 1;
+    }
+    return c;
+  }, [people]);
 
   const summary = D.machine_eff_summary || null;
   const manyStyles = (summary?.styles?.length || 0) > 1;
 
+  const lineTarget = rows.reduce((a, m) => a + (m.targetSoFar || 0), 0);
+  const lineGap = rows.reduce((a, m) => a + (m.gap || 0), 0);
   const hourTotals = visibleHours.map((h) => rows.reduce((a, m) => a + (Number(m.byHour[String(h.hour)]) || 0), 0));
 
   return (
@@ -221,6 +371,7 @@ export default function MachineHeatmap({ D, shift, mach, staff, compactDefault =
           <select value={sortBy} onChange={(e) => setSortBy(e.target.value)} className="rounded-md border border-slate-200 px-1 py-0.5 text-[11px]">
             <option value="station">Station (line layout)</option>
             <option value="total">Total ▼</option>
+            <option value="gap">Most behind target</option>
             <option value="eff">Efficiency</option>
             <option value="last">Last hour</option>
             <option value="problems">Problems first</option>
@@ -295,6 +446,25 @@ export default function MachineHeatmap({ D, shift, mach, staff, compactDefault =
               <span key={st.style} className={cls} title={tip}>{body}</span>
             );
           })}
+          {peopleStats?.manned ? (
+            <>
+              <span className="rounded-md bg-slate-100 px-2 py-0.5 font-semibold text-slate-700" title="Stations of the layout where the person working is the one the Operation Bulletin assigns">
+                Assigned person on station <span className="font-bold tabular-nums">{peopleStats.same}/{peopleStats.manned}</span>
+              </span>
+              {peopleStats.noSkill ? (
+                <span className="rounded-md bg-rose-50 px-2 py-0.5 font-semibold text-rose-800 ring-1 ring-rose-200" title="Stations where someone working has no skill for the process in the skill matrix">
+                  ✕ Working without the skill <span className="font-bold tabular-nums">{peopleStats.noSkill}</span>
+                </span>
+              ) : null}
+              {peopleStats.absent ? (
+                <span className="rounded-md bg-amber-50 px-2 py-0.5 font-semibold text-amber-900 ring-1 ring-amber-200" title="Assigned people who have not punched into any machine today">
+                  Assigned but not punched in <span className="font-bold tabular-nums">{peopleStats.absent}</span>
+                </span>
+              ) : null}
+            </>
+          ) : peopleLoading ? (
+            <span className="text-slate-400">loading people &amp; skills…</span>
+          ) : null}
           {summary.eff_pct != null ? (
             <span className="ml-auto rounded-md bg-slate-800 px-2 py-0.5 font-bold tabular-nums text-white" title={`Earned ${fmt(summary.earned_min)} min ÷ worked ${fmt(summary.worked_min)} min over the ${summary.machines} machines that have a layout process`}>
               Machine efficiency {summary.eff_pct}%
@@ -303,11 +473,16 @@ export default function MachineHeatmap({ D, shift, mach, staff, compactDefault =
         </div>
       ) : null}
 
-      <div className="overflow-auto" style={{ maxHeight: "60vh" }}>
+      <div className="overflow-auto" style={{ maxHeight: "70vh" }}>
         <table className="min-w-full border-separate border-spacing-0 text-center tabular-nums">
           <thead className="sticky top-0 z-20">
             <tr className={`${cellText} font-bold uppercase tracking-wide text-slate-500`}>
-              <th className="sticky left-0 z-30 border-b border-slate-200 bg-slate-50 px-2 py-1 text-left">Machine</th>
+              <th className="sticky left-0 z-30 border-b border-slate-200 bg-slate-50 px-2 py-1 text-left">Station · process</th>
+              <th className="border-b border-slate-200 bg-slate-50 px-2 py-1 text-left" title="Who the Operation Bulletin assigns to the process, who is working on the machine today, and whether each has the skill">Assigned / working · skill</th>
+              <th className="border-b border-slate-200 bg-slate-100 px-2 py-1" title="Pieces today">Total</th>
+              <th className="border-b border-slate-200 bg-slate-50 px-1 py-1" title="Target for the time worked so far = hour target (line layout) × worked hours">Target</th>
+              <th className="border-b border-slate-200 bg-slate-50 px-1 py-1" title="Total − target so far: behind (−) or ahead (+)">Behind / ahead</th>
+              <th className="border-b border-slate-200 bg-slate-50 px-1 py-1" title="Actual efficiency = pieces × process SMV ÷ worked minutes">Eff%</th>
               {visibleHours.map((h) => (
                 <th key={h.hour} className={`border-b border-slate-200 bg-slate-50 px-1 py-1 ${hourState(h.hour) === "now" ? "text-blue-700" : ""}`}>
                   {h.label}
@@ -322,11 +497,6 @@ export default function MachineHeatmap({ D, shift, mach, staff, compactDefault =
               {showFuture ? (
                 <th className="cursor-pointer border-b border-slate-200 bg-slate-50 px-1 py-1 text-slate-400" onClick={() => setShowFuture(false)}>◂</th>
               ) : null}
-              <th className="border-b border-slate-200 bg-slate-100 px-2 py-1">Total</th>
-              <th className="border-b border-slate-200 bg-slate-50 px-1 py-1">Avg/hr</th>
-              <th className="border-b border-slate-200 bg-slate-50 px-1 py-1" title="SMV of the process the line layout puts on this machine (style sewn now)">SMV</th>
-              <th className="border-b border-slate-200 bg-slate-50 px-1 py-1" title="Machine hour target from the line layout (line target × the station's share of its process)">Tgt/hr</th>
-              <th className="border-b border-slate-200 bg-slate-50 px-1 py-1" title="Actual efficiency = pieces × process SMV ÷ worked minutes">Eff%</th>
               <th className="border-b border-slate-200 bg-slate-50 px-1 py-1">Trend</th>
               <th className="border-b border-slate-200 bg-slate-50 px-1 py-1">Status</th>
               <th className="border-b border-slate-200 bg-slate-50 px-2 py-1 text-left">Action</th>
@@ -376,15 +546,17 @@ export default function MachineHeatmap({ D, shift, mach, staff, compactDefault =
                       </div>
                       <ProcessLine row={{ ...slot, style: item.plan.style, mapped: true, pcs: 0, current: false }} showStyle={false} showStation={false} />
                     </td>
+                    <td className="border-b border-slate-100 bg-slate-50/60 px-2 py-0.5 text-left align-middle">
+                      <PeopleCell info={infoFor(item)} staffRows={[]} hasMachine={false} />
+                    </td>
+                    <td className="border-b border-slate-100 bg-slate-50 px-2 text-slate-300">—</td>
+                    <td className="border-b border-slate-100 px-1 text-slate-500">{slot.target_per_hour ? <span className="text-[10px]">{Math.round(slot.target_per_hour)}/hr</span> : "—"}</td>
+                    <td className="border-b border-slate-100 px-1 text-slate-300">—</td>
+                    <td className="border-b border-slate-100 px-1 text-slate-300">—</td>
                     {visibleHours.map((h) => (
                       <td key={h.hour} className="border-b border-slate-100 bg-slate-50/60 text-slate-300">·</td>
                     ))}
                     {(!showFuture && futureCount > 0) || showFuture ? <td className="border-b border-slate-100 bg-slate-50/60" /> : null}
-                    <td className="border-b border-slate-100 bg-slate-50 px-2 text-slate-300">—</td>
-                    <td className="border-b border-slate-100 px-1 text-slate-300">—</td>
-                    <td className="border-b border-slate-100 px-1 text-indigo-800">{smv2(slot.smv)}</td>
-                    <td className="border-b border-slate-100 px-1 text-slate-700">{slot.target_per_hour ? Math.round(slot.target_per_hour) : "—"}</td>
-                    <td className="border-b border-slate-100 px-1 text-slate-300">—</td>
                     <td className="border-b border-slate-100 px-1" />
                     <td className="border-b border-slate-100 px-1">
                       <span className="whitespace-nowrap rounded-full bg-slate-100 px-1.5 py-0.5 text-[10px] font-bold text-slate-500">{item.dupOf ? "Same machine" : "No machine"}</span>
@@ -399,10 +571,8 @@ export default function MachineHeatmap({ D, shift, mach, staff, compactDefault =
               const slot = item.slot || null;
               const pill = STATUS_PILL[m.status] || STATUS_PILL.running;
               const staffRows = staff?.machines?.[String(m.mid)] || [];
-              const mh = staff?.machine_hours?.[String(m.mid)] || null;
-              const inTime = mh?.in_time || staffRows[0]?.in_time;
-              const workDisplay = mh?.working_display || staffRows[0]?.working_display;
-              const stillIn = mh ? mh.still_in : staffRows.some((s) => s.still_in);
+              const info = infoFor(item);
+              const others = slot ? null : othersFor(m.mid);
               const styleRows = m.layout?.styles || [];
               const fromLayout = m.targetBasis === "layout";
               // in station order the station's own process leads, then the
@@ -418,39 +588,37 @@ export default function MachineHeatmap({ D, shift, mach, staff, compactDefault =
               return (
                 <tr key={m.mid} className={`${rowH} ${cellText}`}>
                   <td className="sticky left-0 z-10 border-b border-slate-100 bg-white px-2 py-0.5 text-left align-middle">
-                    {/* line 1: machine number + in-time + working hours */}
-                    <button type="button" onClick={() => setDrawer({ machine: m })} className="flex min-w-0 items-center gap-1.5 hover:text-blue-700">
+                    {/* line 1: station + machine number */}
+                    <button type="button" onClick={() => setDrawer({ machine: m, info, others })} className="flex min-w-0 items-center gap-1.5 hover:text-blue-700">
                       {slot ? <StationBadge no={slot.station_no} /> : null}
                       <span className="font-bold text-slate-800">M{m.mid}</span>
                       <ChevronRight className="h-3 w-3 shrink-0 text-slate-300" />
-                      {inTime ? (
-                        <span className="flex items-center gap-1 whitespace-nowrap text-[9.5px] text-slate-500">
-                          <span className="tabular-nums">{inTime}</span>
-                          {workDisplay ? (
-                            <span className={`rounded px-1 font-bold tabular-nums ${stillIn ? "bg-emerald-50 text-emerald-700" : "bg-slate-100 text-slate-600"}`}>{workDisplay}</span>
-                          ) : null}
-                        </span>
-                      ) : null}
-                      {m.operator && !staffRows.length && !inTime ? <span className="max-w-[110px] truncate text-[10px] text-slate-400">{m.operator}</span> : null}
                     </button>
-                    {/* line 2+: operator name + designation */}
-                    {staffRows.map((s) => (
-                      <div key={s.operator_id} className="flex items-center gap-1 whitespace-nowrap text-[9.5px] leading-tight text-slate-500" title={`${s.name} · ${s.designation || "—"} · IN ${s.in_time} · OUT ${s.out_time} · ${s.working_display} (actual ${s.actual_display})`}>
-                        <span className="max-w-[120px] truncate font-semibold text-slate-600">{s.name}</span>
-                        {s.designation && s.designation !== "—" ? (
-                          <span className="max-w-[110px] truncate rounded bg-rose-50 px-1 font-semibold text-rose-700" title={s.designation}>{s.designation}</span>
-                        ) : null}
-                      </div>
-                    ))}
                     {/* what the line layout has this machine sewing: process + SMV, per style */}
                     {procLines.slice(0, 2).map((row) => (
                       <ProcessLine key={row.style} row={row} showStyle={manyStyles || procLines.length > 1} showStation={!slot} />
                     ))}
                     {procLines.length > 2 ? (
-                      <button type="button" onClick={() => setDrawer({ machine: m })} className="text-[9.5px] font-semibold text-blue-600 hover:underline">
+                      <button type="button" onClick={() => setDrawer({ machine: m, info, others })} className="text-[9.5px] font-semibold text-blue-600 hover:underline">
                         +{procLines.length - 2} more style{procLines.length > 3 ? "s" : ""}
                       </button>
                     ) : null}
+                  </td>
+                  {/* who is assigned, who is working, and their skill */}
+                  <td className="border-b border-slate-100 px-2 py-0.5 text-left align-middle">
+                    <PeopleCell info={info} others={others} staffRows={staffRows} />
+                  </td>
+                  <td className="border-b border-slate-100 bg-slate-50 px-2 font-bold text-slate-800" title={`${Math.round(m.avg)} pcs/hr on average`}>{fmt(m.total)}</td>
+                  <td className={`border-b border-slate-100 px-1 leading-tight ${fromLayout ? "text-slate-700" : "italic text-slate-400"}`} title={`${fromLayout ? "Hour target from the line layout" : "Line hour target — this machine is not in a saved line layout"}: ${Math.round(m.machineHourTarget)}/hr × ${m.workedHrs.toFixed(1)} h worked`}>
+                    {m.targetSoFar ? fmt(Math.round(m.targetSoFar)) : "—"}
+                    {m.machineHourTarget ? <div className="text-[9px] font-normal text-slate-400">{Math.round(m.machineHourTarget)}/hr</div> : null}
+                  </td>
+                  <td className={`border-b border-slate-100 px-1 font-bold leading-tight ${m.gap == null ? "text-slate-300" : m.gap < 0 ? "text-rose-700" : "text-emerald-700"}`} title={m.gap == null ? "No target" : `${fmt(m.total)} pcs against a target of ${fmt(Math.round(m.targetSoFar))} so far`}>
+                    {m.gap == null ? "—" : `${m.gap < 0 ? "−" : "+"}${fmt(Math.abs(Math.round(m.gap)))}`}
+                    {m.gap != null ? <div className="text-[9px] font-semibold">{m.gap < 0 ? "behind" : "ahead"} · {Math.round((m.total / m.targetSoFar) * 100)}%</div> : null}
+                  </td>
+                  <td className={`border-b border-slate-100 px-1 font-semibold ${m.eff != null ? effTone(m.eff) : "text-slate-300"}`} title={effTitle(m)}>
+                    {m.eff != null ? `${m.layout?.eff_partial ? "~" : ""}${Math.round(m.eff)}` : "—"}
                   </td>
                   {visibleHours.map((h) => {
                     const v = Number(m.byHour[String(h.hour)]) || 0;
@@ -460,7 +628,7 @@ export default function MachineHeatmap({ D, shift, mach, staff, compactDefault =
                     return (
                       <td
                         key={h.hour}
-                        onClick={() => setDrawer({ machine: m, hour: h })}
+                        onClick={() => setDrawer({ machine: m, hour: h, info, others })}
                         className={`relative cursor-pointer border-b border-slate-100 px-1 ${st === "now" ? "outline outline-1 outline-blue-400" : ""}`}
                         style={cellStyle(v, tgt, st, lineRunning)}
                         title={`M${m.mid} ${h.label}: ${v} pcs${tgt ? ` / ${Math.round(tgt)} ${fromLayout ? "layout target" : "line target"} (${Math.round((v / tgt) * 100)}%)` : ""}${npt ? ` · NPT ${npt}m` : ""}${m.operator ? ` · ${m.operator}` : ""}`}
@@ -473,17 +641,6 @@ export default function MachineHeatmap({ D, shift, mach, staff, compactDefault =
                   })}
                   {!showFuture && futureCount > 0 ? <td className="border-b border-slate-100 bg-slate-50/60 text-slate-300">·</td> : null}
                   {showFuture ? <td className="border-b border-slate-100" /> : null}
-                  <td className="border-b border-slate-100 bg-slate-50 px-2 font-bold text-slate-800">{fmt(m.total)}</td>
-                  <td className="border-b border-slate-100 px-1 text-slate-600">{Math.round(m.avg)}</td>
-                  <td className="border-b border-slate-100 px-1 text-indigo-800" title={m.layout?.smv ? `Process SMV from the line layout${styleRows.filter((r) => r.mapped).length > 1 ? " (style sewn now — open the machine for every style)" : ""}` : "No process SMV — machine is not in a saved line layout"}>
-                    {m.layout?.smv ? smv2(m.layout.smv) : <span className="text-slate-300">—</span>}
-                  </td>
-                  <td className={`border-b border-slate-100 px-1 ${fromLayout ? "text-slate-700" : "italic text-slate-400"}`} title={fromLayout ? "Hour target of this machine from the line layout" : "Line hour target — this machine is not in a saved line layout"}>
-                    {m.machineHourTarget ? Math.round(m.machineHourTarget) : "—"}
-                  </td>
-                  <td className={`border-b border-slate-100 px-1 font-semibold ${m.eff != null ? effTone(m.eff) : "text-slate-300"}`} title={effTitle(m)}>
-                    {m.eff != null ? `${m.layout?.eff_partial ? "~" : ""}${Math.round(m.eff)}` : "—"}
-                  </td>
                   <td className="border-b border-slate-100 px-1">
                     <span className="inline-flex items-center gap-0.5">
                       <Spark values={m.spark} width={compact ? 42 : 56} height={compact ? 14 : 18} />
@@ -493,7 +650,7 @@ export default function MachineHeatmap({ D, shift, mach, staff, compactDefault =
                   <td className="border-b border-slate-100 px-1">
                     <span className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold ${pill.cls}`}>{pill.label}</span>
                   </td>
-                  <td className="max-w-[230px] truncate border-b border-slate-100 px-2 text-left text-[10.5px] font-medium text-slate-600" title={m.action}>
+                  <td className="max-w-[200px] truncate border-b border-slate-100 px-2 text-left text-[10.5px] font-medium text-slate-600" title={m.action}>
                     {m.action}
                   </td>
                 </tr>
@@ -503,16 +660,18 @@ export default function MachineHeatmap({ D, shift, mach, staff, compactDefault =
           <tfoot className="sticky bottom-0 z-20">
             <tr className={`${cellText} font-bold`}>
               <td className="sticky left-0 z-30 border-t-2 border-slate-300 bg-slate-100 px-2 text-left text-slate-700">LINE TOTAL</td>
+              <td className="border-t-2 border-slate-300 bg-slate-100" />
+              <td className="border-t-2 border-slate-300 bg-slate-200 px-2 text-slate-900">{fmt(rows.reduce((a, m) => a + m.total, 0))}</td>
+              <td className="border-t-2 border-slate-300 bg-slate-100 px-1 text-slate-700" title="Sum of the targets so far of the machines listed">{lineTarget ? fmt(Math.round(lineTarget)) : "—"}</td>
+              <td className={`border-t-2 border-slate-300 bg-slate-100 px-1 ${lineGap < 0 ? "text-rose-700" : "text-emerald-700"}`}>{lineTarget ? `${lineGap < 0 ? "−" : "+"}${fmt(Math.abs(Math.round(lineGap)))}` : "—"}</td>
+              <td className={`border-t-2 border-slate-300 bg-slate-100 px-1 ${summary?.eff_pct != null ? effTone(summary.eff_pct) : "text-slate-300"}`} title="Earned minutes ÷ worked minutes over the machines that have a layout process">
+                {summary?.eff_pct != null ? Math.round(summary.eff_pct) : "—"}
+              </td>
               {visibleHours.map((h, i) => (
                 <td key={h.hour} className="border-t-2 border-slate-300 bg-slate-100 px-1 text-slate-800">{hourTotals[i] || "·"}</td>
               ))}
               {!showFuture && futureCount > 0 ? <td className="border-t-2 border-slate-300 bg-slate-100" /> : null}
               {showFuture ? <td className="border-t-2 border-slate-300 bg-slate-100" /> : null}
-              <td className="border-t-2 border-slate-300 bg-slate-200 px-2 text-slate-900">{fmt(rows.reduce((a, m) => a + m.total, 0))}</td>
-              <td colSpan={3} className="border-t-2 border-slate-300 bg-slate-100" />
-              <td className={`border-t-2 border-slate-300 bg-slate-100 px-1 ${summary?.eff_pct != null ? effTone(summary.eff_pct) : "text-slate-300"}`} title="Earned minutes ÷ worked minutes over the machines that have a layout process">
-                {summary?.eff_pct != null ? Math.round(summary.eff_pct) : "—"}
-              </td>
               <td colSpan={2} className="border-t-2 border-slate-300 bg-slate-100" />
               <td className="border-t-2 border-slate-300 bg-slate-100 px-2 text-left text-[10px] font-semibold text-slate-400">▾ = bottleneck of that hour</td>
             </tr>
@@ -522,6 +681,8 @@ export default function MachineHeatmap({ D, shift, mach, staff, compactDefault =
 
       <p className="mt-1.5 text-[10px] leading-snug text-slate-400">
         Listed in the station order of the saved line layout (<span className="font-semibold text-slate-500">St</span> = station), each with its process and SMV; machines that are not in the layout follow below.{" "}
+        <span className="font-semibold text-slate-500">Assigned</span> = the person the Operation Bulletin puts on the process, <span className="font-semibold text-slate-500">Working</span> = who punched into the machine today (shown once when it is the same person); the skill badge is from the skill matrix for that process.{" "}
+        <span className="font-semibold text-slate-500">Target</span> = hour target × hours worked so far; <span className="font-semibold text-slate-500">Behind / ahead</span> = total − target.{" "}
         <span className="font-semibold text-slate-500">Eff%</span> = pieces × process SMV ÷ worked minutes, with the process, SMV and hour target of each machine taken from the saved line layout of the style it sewed.
         When a line sews more than one style, each style's pieces use that style's own layout. <span className="font-semibold">~</span> = part of the pieces have no layout SMV (estimate) ·
         <span className="italic"> italic target</span> = line hour target (machine not in a layout) · <span className="inline-block h-1.5 w-1.5 rounded-full bg-blue-500 align-middle" /> = style sewn now.
@@ -551,6 +712,20 @@ function MachineDrawer({ drawer, D, onClose, hours, staffRows = [] }) {
           <div className="rounded-lg bg-amber-50 py-1.5"><div className="text-[9px] font-bold uppercase text-amber-600">Defect</div><div className="text-[16px] font-bold tabular-nums text-amber-700">{m.defect}</div></div>
           <div className="rounded-lg bg-violet-50 py-1.5"><div className="text-[9px] font-bold uppercase text-violet-600">NPT</div><div className="text-[16px] font-bold tabular-nums text-violet-700">{m.nptMin}m</div></div>
         </div>
+        {drawer.info || drawer.others ? (
+          <>
+            <div className="mb-1 text-[11px] font-bold uppercase tracking-wide text-slate-500">Assigned / working · skill</div>
+            <div className="mb-3 overflow-x-auto rounded-lg bg-slate-50 px-2 py-1">
+              <PeopleCell info={drawer.info} others={drawer.others} staffRows={staffRows} />
+            </div>
+          </>
+        ) : null}
+        {m.gap != null ? (
+          <div className={`mb-3 rounded-lg px-2.5 py-1.5 text-[12px] font-semibold ${m.gap < 0 ? "bg-rose-50 text-rose-800" : "bg-emerald-50 text-emerald-800"}`}>
+            {m.gap < 0 ? "Behind" : "Ahead of"} target by {Math.abs(Math.round(m.gap))} pcs
+            <span className="ml-1 font-normal opacity-80">— {m.total} made against {Math.round(m.targetSoFar)} ({Math.round(m.machineHourTarget)}/hr × {m.workedHrs.toFixed(1)} h worked)</span>
+          </div>
+        ) : null}
         {staffRows.length ? (
           <>
             <div className="mb-1 text-[11px] font-bold uppercase tracking-wide text-slate-500">Staff today</div>
