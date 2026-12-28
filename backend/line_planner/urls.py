@@ -4,6 +4,7 @@ from rest_framework.routers import DefaultRouter
 from line_planner.erp_views import (
     erp_assign_view,
     erp_available_machines_view,
+    erp_resolve_machine_view,
     erp_bulletin_attributes_view,
     erp_bulletin_create_view,
     erp_bulletin_employees_view,
@@ -58,6 +59,7 @@ urlpatterns = [
     path("erp/save-layout/", erp_save_layout_view),
     path("erp/saved-layout/", erp_load_layout_view),
     path("erp/available-machines/", erp_available_machines_view),
+    path("erp/resolve-machine/", erp_resolve_machine_view),
     # local seeded endpoints (kept from step 1)
     path("generate/", generate_view),
     path("assign/", assign_view),

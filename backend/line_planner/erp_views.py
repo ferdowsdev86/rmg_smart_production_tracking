@@ -381,6 +381,32 @@ def erp_available_machines_view(request):
     )
 
 
+@api_view(["GET"])
+def erp_resolve_machine_view(request):
+    """GET /api/line-planner/erp/resolve-machine/?code=&line_no=&type=
+
+    Which machine (IoT device) a scanned or typed code names — the Machine
+    List QR (``…, id:<n>``) or the machine number itself — so a station of the
+    line layout can be given its device by scanning it. Only machines of the
+    active unit are answered; ``same_line`` / ``type_match`` say whether it
+    stands on this line and serves the station's machine type.
+    """
+    p = request.query_params
+    code = (p.get("code") or "").strip()
+    line_no = _i(p.get("line_no"))
+    if not code or not line_no:
+        return Response({"detail": "code and line_no are required."}, status=400)
+    machine, reason = erp_data.resolve_machine(code, line_no, (p.get("type") or "").strip())
+    if machine is None:
+        detail = (
+            "This code is not a machine code — scan the machine's QR label or enter its number."
+            if reason == "unreadable"
+            else "No IoT machine with this code is registered in this unit."
+        )
+        return Response({"detail": detail, "reason": reason}, status=404)
+    return Response(machine)
+
+
 # ---------------------------------------------------------------- operation bulletin
 
 @api_view(["GET", "PUT"])

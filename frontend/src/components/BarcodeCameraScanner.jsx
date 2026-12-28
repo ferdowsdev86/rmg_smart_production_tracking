@@ -12,7 +12,7 @@ const FACING_KEY = "qc-camera-facing";
  * NOTE: browsers only allow camera access on secure origins (HTTPS or
  * localhost) — on plain HTTP the scanner shows a hint instead.
  */
-export default function BarcodeCameraScanner({ open, onDecode, onClose, onUnavailable }) {
+export default function BarcodeCameraScanner({ open, onDecode, onClose, onUnavailable, hint }) {
   const scannerRef = useRef(null);
   const decodedRef = useRef(false);
   const [error, setError] = useState(null);
@@ -130,7 +130,7 @@ export default function BarcodeCameraScanner({ open, onDecode, onClose, onUnavai
       <div className="mb-2 flex items-center justify-between text-xs text-slate-300">
         <span className="inline-flex items-center gap-1.5">
           <Camera className="h-3.5 w-3.5" />
-          {starting ? "Opening camera…" : "Point the camera at the bundle barcode"}
+          {starting ? "Opening camera…" : hint || "Point the camera at the bundle barcode"}
         </span>
         <span className="flex items-center gap-1.5">
           <button

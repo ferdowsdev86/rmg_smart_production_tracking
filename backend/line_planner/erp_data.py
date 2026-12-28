@@ -308,6 +308,40 @@ def available_machines(line_no: int, machine_type: str, exclude=None, floor=None
     return out
 
 
+def resolve_machine(code, line_no: int, machine_type: str = "") -> tuple[dict | None, str]:
+    """The machine a scanned / typed code names, for the per-station IoT
+    assignment. Returns ``(machine, "")`` or ``(None, reason)`` with reason
+    ``unreadable`` (not a machine code) or ``not_found`` (no such machine among
+    the active unit's IoT machines in ``line_layout``)."""
+    from line_planner import machine_scan
+
+    parsed = machine_scan.parse_code(code)
+    if not parsed:
+        return None, "unreadable"
+    kind, value = parsed
+    machine_no = value
+    if kind == "library_id":
+        # the Machine List QR carries the list row; the row names the machine
+        try:
+            from floors.models import MachinLibrary
+
+            machine_no = (
+                MachinLibrary.objects.filter(id=value).values_list("machin_no", flat=True).first()
+            )
+        except Exception:
+            machine_no = None
+        if machine_no is None:
+            return None, "not_found"
+    hit = next((m for m in all_machines() if m["machine_no"] == str(machine_no)), None)
+    if not hit:
+        return None, "not_found"
+    return (
+        machine_scan.describe(hit, line_no=line_no, wanted_type=machine_type,
+                              match_level=machine_types.match_level),
+        "",
+    )
+
+
 def machine_availability(line_no: int, types: list[str], floor=None) -> dict:
     """How many of the line's machines can serve each wanted type."""
     return machine_types.availability(types, line_machines(line_no, floor))
