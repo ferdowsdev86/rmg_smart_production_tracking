@@ -48,28 +48,50 @@ function effTitle(m) {
   return parts.join(" · ");
 }
 
-/** One style's process line under the machine: what it sews + SMV. */
-function ProcessLine({ row, showStyle }) {
-  const names = (row.operations || []).map((o) => o.name).join(" + ");
+/** What the line layout has a machine (or an empty station) sewing for one
+    style: every process on its own line with its SMV. */
+function ProcessLine({ row, showStyle, showStation = true }) {
+  const ops = row.operations || [];
   const title = row.mapped
-    ? `${row.style} · station ${row.station_no ?? "—"} · ${(row.operations || []).map((o) => `${o.name} (SMV ${smv2(o.smv)})`).join(" + ")} · target ${Math.round(row.target_per_hour)}/hr · ${row.pcs} pcs`
+    ? `${row.style} · station ${row.station_no ?? "—"} · ${ops.map((o) => `${o.name} (SMV ${smv2(o.smv)})`).join(" + ")} · target ${Math.round(row.target_per_hour)}/hr${row.pcs ? ` · ${row.pcs} pcs` : ""}`
     : `${row.style} · ${row.pcs} pcs · ${WHY_NOT[row.reason] || ""}`;
-  return (
-    <div className="flex items-center gap-1 whitespace-nowrap text-[9.5px] leading-tight" title={title}>
-      {row.current ? <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-blue-500" title="Sewing this style now" /> : <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-slate-200" />}
-      {showStyle ? <span className="hidden max-w-[104px] truncate font-semibold text-slate-500 md:inline">{row.style}</span> : null}
-      {row.mapped ? (
-        <>
-          <span className={`truncate font-semibold text-indigo-800 ${showStyle ? "max-w-[120px] md:max-w-[140px]" : "max-w-[120px] md:max-w-[190px]"}`}>{names || "—"}</span>
-          <span className="rounded bg-indigo-50 px-1 font-bold tabular-nums text-indigo-700">SMV {smv2(row.smv)}</span>
-        </>
-      ) : (
+  const dot = row.current ? <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-blue-500" title="Sewing this style now" /> : <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-slate-200" />;
+  const nameW = showStyle ? "max-w-[130px] md:max-w-[150px]" : "max-w-[130px] md:max-w-[210px]";
+  if (!row.mapped) {
+    return (
+      <div className="flex items-center gap-1 whitespace-nowrap text-[9.5px] leading-tight" title={title}>
+        {dot}
+        {showStyle ? <span className="hidden max-w-[104px] truncate font-semibold text-slate-500 md:inline">{row.style}</span> : null}
         <span className="max-w-[190px] truncate italic text-amber-700">{row.reason === "no_layout" ? "no layout saved" : "not in line layout"}</span>
-      )}
-      {showStyle && row.pcs ? <span className="hidden tabular-nums text-slate-400 md:inline">{row.pcs} pcs</span> : null}
+        {showStyle && row.pcs ? <span className="hidden tabular-nums text-slate-400 md:inline">{row.pcs} pcs</span> : null}
+      </div>
+    );
+  }
+  return (
+    <div title={title}>
+      {(ops.length ? ops : [{ name: "—", smv: row.smv }]).map((o, i) => (
+        <div key={i} className="flex items-center gap-1 whitespace-nowrap text-[9.5px] leading-tight">
+          {i === 0 ? dot : <span className="h-1.5 w-1.5 shrink-0" />}
+          {i === 0 && showStyle ? <span className="hidden max-w-[104px] truncate font-semibold text-slate-500 md:inline">{row.style}</span> : null}
+          {i === 0 && showStation && row.station_no != null ? <span className="font-bold tabular-nums text-slate-500">St {row.station_no}</span> : null}
+          <span className={`truncate font-semibold text-indigo-800 ${nameW}`}>{o.name || "—"}</span>
+          <span className="rounded bg-indigo-50 px-1 font-bold tabular-nums text-indigo-700">SMV {smv2(o.smv)}</span>
+          {i === 0 && showStyle && row.pcs ? <span className="hidden tabular-nums text-slate-400 md:inline">{row.pcs} pcs</span> : null}
+        </div>
+      ))}
     </div>
   );
 }
+
+function StationBadge({ no }) {
+  return (
+    <span className="shrink-0 rounded bg-slate-800 px-1 text-[10px] font-bold tabular-nums text-white" title="Station in the line layout">
+      St {no ?? "—"}
+    </span>
+  );
+}
+
+const sameStyle = (a, b) => String(a || "").replace(/\s+/g, " ").trim().toUpperCase() === String(b || "").replace(/\s+/g, " ").trim().toUpperCase();
 
 const FILTERS = [
   { id: "all", label: "All" },
@@ -84,7 +106,7 @@ const FILTERS = [
 export default function MachineHeatmap({ D, shift, mach, staff, compactDefault = false }) {
   const [filter, setFilter] = useState("all");
   const [q, setQ] = useState("");
-  const [sortBy, setSortBy] = useState("total");
+  const [sortBy, setSortBy] = useState("station");
   const [compact, setCompact] = useState(compactDefault);
   const [showFuture, setShowFuture] = useState(false);
   const [showNoPunch, setShowNoPunch] = useState(false);
@@ -108,14 +130,18 @@ export default function MachineHeatmap({ D, shift, mach, staff, compactDefault =
   const visibleHours = showFuture ? hours : hours.filter((h) => hourState(h.hour) !== "future");
   const futureCount = hours.length - hours.filter((h) => hourState(h.hour) !== "future").length;
 
-  const rows = useMemo(() => {
-    let list = [...baseMachines];
-    if (filter === "defects") list = list.filter((m) => m.defect > 0);
-    else if (filter !== "all") list = list.filter((m) => m.status === filter);
-    if (q.trim()) {
-      const k = q.trim().toLowerCase();
-      list = list.filter((m) => String(m.mid).includes(k) || (m.operator || "").toLowerCase().includes(k));
-    }
+  // the saved line layout each line is listed by (stations in line order)
+  const plans = D.line_station_plans;
+  const byStation = sortBy === "station" && (plans || []).some((p) => p.stations?.length);
+
+  const { rows, items } = useMemo(() => {
+    const k = q.trim().toLowerCase();
+    const matches = (m) => {
+      if (filter === "defects" ? !(m.defect > 0) : filter !== "all" && m.status !== filter) return false;
+      if (!k) return true;
+      if (String(m.mid).includes(k) || (m.operator || "").toLowerCase().includes(k)) return true;
+      return (m.layout?.styles || []).some((r) => (r.operations || []).some((o) => (o.name || "").toLowerCase().includes(k)));
+    };
     const sorters = {
       total: (a, b) => b.total - a.total,
       eff: (a, b) => (b.eff ?? -1) - (a.eff ?? -1),
@@ -123,8 +149,45 @@ export default function MachineHeatmap({ D, shift, mach, staff, compactDefault =
       problems: (a, b) => (a.status === "running") - (b.status === "running") || b.defect - a.defect,
       machine: (a, b) => a.mid - b.mid,
     };
-    return list.sort(sorters[sortBy] || sorters.total);
-  }, [baseMachines, filter, q, sortBy]);
+    const list = baseMachines.filter(matches).sort(sorters[sortBy] || sorters.total);
+    if (!byStation) return { rows: list, items: list.map((m) => ({ kind: "machine", m })) };
+
+    // Station order: every station of the layout is a row — with its machine
+    // when one is placed there, as an empty station otherwise. Machines that
+    // are not in the layout follow below.
+    const byMid = new Map(mach.machines.map((m) => [m.mid, m]));
+    const used = new Set();
+    const out = [];
+    const shown = [];
+    for (const plan of plans) {
+      const stations = plan.stations || [];
+      if (!stations.length) continue;
+      out.push({ kind: "head", plan, key: `head-${plan.floor}-${plan.line}` });
+      for (const slot of stations) {
+        const key = `st-${plan.floor}-${plan.line}-${slot.slot_no ?? slot.station_no}-${slot.machine_no ?? "x"}`;
+        const m = slot.machine_no != null ? byMid.get(slot.machine_no) : null;
+        if (m && !used.has(m.mid)) {
+          used.add(m.mid);
+          if (matches(m)) {
+            out.push({ kind: "machine", m, slot, plan });
+            shown.push(m);
+          }
+          continue;
+        }
+        const slotHit = !k || String(slot.station_no ?? "").includes(k) || (slot.operations || []).some((o) => (o.name || "").toLowerCase().includes(k));
+        if (filter === "all" && slotHit) out.push({ kind: "empty", slot, plan, key, dupOf: m ? m.mid : null });
+      }
+    }
+    const rest = list.filter((m) => !used.has(m.mid)).sort(sorters.total);
+    if (rest.length) {
+      out.push({ kind: "rest", count: rest.length, key: "rest" });
+      for (const m of rest) {
+        out.push({ kind: "machine", m });
+        shown.push(m);
+      }
+    }
+    return { rows: shown, items: out };
+  }, [baseMachines, mach.machines, plans, byStation, filter, q, sortBy]);
 
   const counts = useMemo(() => {
     const c = { all: baseMachines.length, defects: baseMachines.filter((m) => m.defect > 0).length };
@@ -135,6 +198,9 @@ export default function MachineHeatmap({ D, shift, mach, staff, compactDefault =
   const rowH = compact ? "h-[22px]" : "h-[30px]";
   const cellText = compact ? "text-[10.5px]" : "text-[11.5px]";
   const lineRunning = (D.totals?.active_stations || 0) > 0;
+
+  // columns of the table, for the full-width group rows
+  const colCount = 1 + visibleHours.length + ((!showFuture && futureCount > 0) || showFuture ? 1 : 0) + 8;
 
   const summary = D.machine_eff_summary || null;
   const manyStyles = (summary?.styles?.length || 0) > 1;
@@ -150,9 +216,10 @@ export default function MachineHeatmap({ D, shift, mach, staff, compactDefault =
           <span className="text-[10px] font-semibold text-slate-400">operation-level pcs (not finished garments)</span>
           <label className="flex items-center gap-1 rounded-md border border-slate-200 px-1.5 py-0.5">
             <Search className="h-3 w-3 text-slate-400" />
-            <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="machine / operator" className="w-28 border-0 p-0 text-[11px] focus:outline-none" />
+            <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="machine / operator / process" className="w-36 border-0 p-0 text-[11px] focus:outline-none" />
           </label>
           <select value={sortBy} onChange={(e) => setSortBy(e.target.value)} className="rounded-md border border-slate-200 px-1 py-0.5 text-[11px]">
+            <option value="station">Station (line layout)</option>
             <option value="total">Total ▼</option>
             <option value="eff">Efficiency</option>
             <option value="last">Last hour</option>
@@ -266,7 +333,70 @@ export default function MachineHeatmap({ D, shift, mach, staff, compactDefault =
             </tr>
           </thead>
           <tbody>
-            {rows.map((m) => {
+            {items.map((item) => {
+              if (item.kind === "head") {
+                const st = item.plan.stations || [];
+                const empty = st.filter((x) => x.machine_no == null).length;
+                return (
+                  <tr key={item.key} className={cellText}>
+                    <td colSpan={colCount} className="border-b border-slate-200 bg-indigo-50/70 px-2 py-1 text-left">
+                      <span className="sticky left-2 inline-flex flex-wrap items-center gap-x-2 text-[10.5px] font-bold text-indigo-900">
+                        <span className="uppercase tracking-wide">In line layout order</span>
+                        <span>{item.plan.style}</span>
+                        <span className="font-semibold tabular-nums text-indigo-700">{st.length} stations · target {Math.round(item.plan.target_per_hour)}/hr{empty ? ` · ${empty} without a machine` : ""}</span>
+                      </span>
+                    </td>
+                  </tr>
+                );
+              }
+              if (item.kind === "rest") {
+                return (
+                  <tr key={item.key} className={cellText}>
+                    <td colSpan={colCount} className="border-b border-slate-200 bg-amber-50 px-2 py-1 text-left">
+                      <span className="sticky left-2 inline-block text-[10.5px] font-bold uppercase tracking-wide text-amber-800">
+                        Not placed in the line layout · {item.count} machine{item.count > 1 ? "s" : ""}
+                      </span>
+                    </td>
+                  </tr>
+                );
+              }
+              if (item.kind === "empty") {
+                const slot = item.slot;
+                return (
+                  <tr key={item.key} className={`${rowH} ${cellText}`}>
+                    <td className="sticky left-0 z-10 border-b border-slate-100 bg-slate-50 px-2 py-0.5 text-left align-middle">
+                      <div className="flex items-center gap-1.5">
+                        <StationBadge no={slot.station_no} />
+                        {item.dupOf ? (
+                          <span className="text-[10px] font-semibold text-slate-500">M{item.dupOf} — listed above</span>
+                        ) : (
+                          <span className="rounded bg-amber-100 px-1 text-[10px] font-bold text-amber-800">no machine</span>
+                        )}
+                        {slot.machine_type ? <span className="text-[9.5px] font-semibold text-slate-400">{slot.machine_type}</span> : null}
+                      </div>
+                      <ProcessLine row={{ ...slot, style: item.plan.style, mapped: true, pcs: 0, current: false }} showStyle={false} showStation={false} />
+                    </td>
+                    {visibleHours.map((h) => (
+                      <td key={h.hour} className="border-b border-slate-100 bg-slate-50/60 text-slate-300">·</td>
+                    ))}
+                    {(!showFuture && futureCount > 0) || showFuture ? <td className="border-b border-slate-100 bg-slate-50/60" /> : null}
+                    <td className="border-b border-slate-100 bg-slate-50 px-2 text-slate-300">—</td>
+                    <td className="border-b border-slate-100 px-1 text-slate-300">—</td>
+                    <td className="border-b border-slate-100 px-1 text-indigo-800">{smv2(slot.smv)}</td>
+                    <td className="border-b border-slate-100 px-1 text-slate-700">{slot.target_per_hour ? Math.round(slot.target_per_hour) : "—"}</td>
+                    <td className="border-b border-slate-100 px-1 text-slate-300">—</td>
+                    <td className="border-b border-slate-100 px-1" />
+                    <td className="border-b border-slate-100 px-1">
+                      <span className="whitespace-nowrap rounded-full bg-slate-100 px-1.5 py-0.5 text-[10px] font-bold text-slate-500">{item.dupOf ? "Same machine" : "No machine"}</span>
+                    </td>
+                    <td className="max-w-[230px] truncate border-b border-slate-100 px-2 text-left text-[10.5px] font-medium text-slate-500">
+                      {item.dupOf ? "Machine is placed on two stations" : "Assign a machine in Line Layout"}
+                    </td>
+                  </tr>
+                );
+              }
+              const m = item.m;
+              const slot = item.slot || null;
               const pill = STATUS_PILL[m.status] || STATUS_PILL.running;
               const staffRows = staff?.machines?.[String(m.mid)] || [];
               const mh = staff?.machine_hours?.[String(m.mid)] || null;
@@ -275,11 +405,22 @@ export default function MachineHeatmap({ D, shift, mach, staff, compactDefault =
               const stillIn = mh ? mh.still_in : staffRows.some((s) => s.still_in);
               const styleRows = m.layout?.styles || [];
               const fromLayout = m.targetBasis === "layout";
+              // in station order the station's own process leads, then the
+              // other styles this machine sewed today
+              let procLines = styleRows;
+              if (slot) {
+                const own = styleRows.find((r) => r.mapped && sameStyle(r.style, item.plan.style));
+                procLines = [
+                  own || { ...slot, style: item.plan.style, mapped: true, pcs: 0, current: false },
+                  ...styleRows.filter((r) => r !== own),
+                ];
+              }
               return (
                 <tr key={m.mid} className={`${rowH} ${cellText}`}>
                   <td className="sticky left-0 z-10 border-b border-slate-100 bg-white px-2 py-0.5 text-left align-middle">
                     {/* line 1: machine number + in-time + working hours */}
                     <button type="button" onClick={() => setDrawer({ machine: m })} className="flex min-w-0 items-center gap-1.5 hover:text-blue-700">
+                      {slot ? <StationBadge no={slot.station_no} /> : null}
                       <span className="font-bold text-slate-800">M{m.mid}</span>
                       <ChevronRight className="h-3 w-3 shrink-0 text-slate-300" />
                       {inTime ? (
@@ -302,12 +443,12 @@ export default function MachineHeatmap({ D, shift, mach, staff, compactDefault =
                       </div>
                     ))}
                     {/* what the line layout has this machine sewing: process + SMV, per style */}
-                    {styleRows.slice(0, 2).map((row) => (
-                      <ProcessLine key={row.style} row={row} showStyle={manyStyles || styleRows.length > 1} />
+                    {procLines.slice(0, 2).map((row) => (
+                      <ProcessLine key={row.style} row={row} showStyle={manyStyles || procLines.length > 1} showStation={!slot} />
                     ))}
-                    {styleRows.length > 2 ? (
+                    {procLines.length > 2 ? (
                       <button type="button" onClick={() => setDrawer({ machine: m })} className="text-[9.5px] font-semibold text-blue-600 hover:underline">
-                        +{styleRows.length - 2} more style{styleRows.length > 3 ? "s" : ""}
+                        +{procLines.length - 2} more style{procLines.length > 3 ? "s" : ""}
                       </button>
                     ) : null}
                   </td>
@@ -380,6 +521,7 @@ export default function MachineHeatmap({ D, shift, mach, staff, compactDefault =
       </div>
 
       <p className="mt-1.5 text-[10px] leading-snug text-slate-400">
+        Listed in the station order of the saved line layout (<span className="font-semibold text-slate-500">St</span> = station), each with its process and SMV; machines that are not in the layout follow below.{" "}
         <span className="font-semibold text-slate-500">Eff%</span> = pieces × process SMV ÷ worked minutes, with the process, SMV and hour target of each machine taken from the saved line layout of the style it sewed.
         When a line sews more than one style, each style's pieces use that style's own layout. <span className="font-semibold">~</span> = part of the pieces have no layout SMV (estimate) ·
         <span className="italic"> italic target</span> = line hour target (machine not in a layout) · <span className="inline-block h-1.5 w-1.5 rounded-full bg-blue-500 align-middle" /> = style sewn now.

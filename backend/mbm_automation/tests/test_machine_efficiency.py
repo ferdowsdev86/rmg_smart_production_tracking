@@ -170,6 +170,33 @@ def test_newest_layout_wins_for_the_same_style():
     assert index[(67, 327, "STYLE A")]["obm_id"] == 2
 
 
+def test_station_plan_lists_every_station_in_line_order():
+    index = _index()
+    machines = {310001: LINE, 310005: LINE}
+    per_machine = me.compute(
+        machines=machines,
+        pieces={310005: {"621050001 P057 907": {8: 50}}, 310001: {"192820394 0035 301": {8: 5}}},
+        index=index,
+        worked={310001: (60, "punch"), 310005: (60, "punch")},
+    )
+    # the style sewn now decides the layout
+    plan = me.station_plans(
+        index=index, machines=machines, per_machine=per_machine,
+        line_last_style={LINE: "192820394 0035 301"},
+    )[0]
+    assert plan["style"] == "192820394 0035 301" and plan["obm_id"] == 20
+    # no scan style known: the layout of the style with the most pieces
+    plan = me.station_plans(index=index, machines=machines, per_machine=per_machine)[0]
+    assert (plan["floor"], plan["line"], plan["style"]) == (67, 327, "621050001 P057 907")
+    stations = plan["stations"]
+    assert [s["station_no"] for s in stations] == [1, 3, 7]        # line order
+    assert [s["machine_no"] for s in stations] == [None, 310001, 310005]
+    assert stations[0]["operations"] == [{"name": "Back rise join", "smv": 0.45}]
+    assert stations[1]["target_per_hour"] == 48.0
+    # a line without any saved layout has no plan
+    assert me.station_plans(index={}, machines=machines, per_machine=per_machine) == []
+
+
 def test_clock_minutes():
     day = dt.date(2026, 12, 28)
     kw = dict(start_hour=8, day_minutes=600, break_minutes=60, break_from_hour=14)
