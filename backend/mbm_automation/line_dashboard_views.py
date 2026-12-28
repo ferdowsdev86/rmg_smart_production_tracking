@@ -1392,6 +1392,93 @@ class FloorOverviewStaffView(APIView):
         )
 
 
+# HR + skill-matrix lookups for a whole line are slow over the ERP link and
+# change rarely — the assembled answer is cached per unit + date + layouts.
+_PEOPLE_CACHE: dict[tuple, tuple[float, dict]] = {}
+_PEOPLE_CACHE_TTL_SECONDS = 60.0
+
+
+class FloorOverviewPeopleView(APIView):
+    """GET /api/automation/floor_overview_people/?date=&plans=FLOOR:LINE:OBM[,…]
+
+    For the line layouts the dashboard lists its machines by (``plans`` =
+    ``line_station_plans`` of floor_overview): per station the employee the
+    Operation Bulletin ASSIGNS to its process and everyone WORKING on its
+    machine today — each with photo, card no. and whether they have the
+    skill for the process. Machines outside the layout list their people
+    with the station the bulletin assigns them to. Unit-scoped: only lines
+    of the active unit and bulletins it may see are answered.
+    """
+
+    def get(self, request):
+        import time as _time
+
+        from line_planner import erp_bulletin, erp_data
+        from mbm_automation import machine_efficiency as _me
+        from mbm_automation import station_people
+        from mbm_automation.hr_lookup import lookup_hr_profile_by_associate
+        from mbm_automation.skill_matrix import lookup_skill_profile, match_slot
+
+        on_date = _parse_on_date(request.query_params.get("date"))
+        own_lines = {(int(f), int(ln)) for f, ln in unit_line_keys()}
+        wanted: list[tuple[int, int, int]] = []
+        for part in str(request.query_params.get("plans") or "").split(","):
+            bits = part.strip().split(":")
+            try:
+                floor, line_no, obm_id = (int(b) for b in bits)
+            except ValueError:
+                continue
+            if (floor, line_no) in own_lines and (floor, line_no, obm_id) not in wanted:
+                wanted.append((floor, line_no, obm_id))
+
+        cache_key = (current_unit_id() or 0, on_date.isoformat(), tuple(wanted))
+        hit = _PEOPLE_CACHE.get(cache_key)
+        if hit and (_time.time() - hit[0]) < _PEOPLE_CACHE_TTL_SECONDS:
+            return Response(hit[1])
+
+        index = _me.build_index(
+            _me.load_layout_rows({(f, ln) for f, ln, _ in wanted}, on_date)
+        )
+        plans = []
+        row_employees: dict[int, dict] = {}
+        for floor, line_no, obm_id in wanted:
+            entry = next(
+                (e for (f, ln, _s), e in index.items()
+                 if (f, ln) == (floor, line_no) and e["obm_id"] == obm_id),
+                None,
+            )
+            if entry is None:
+                continue
+            plans.append({"floor": floor, "line": line_no, "obm_id": obm_id,
+                          "style": entry["style_no"], "stations": entry["slots"]})
+            if obm_id not in row_employees:
+                try:
+                    ok = erp_data.get_style(obm_id)  # the active unit's bulletin only
+                    row_employees[obm_id] = erp_bulletin.row_employees(obm_id) if ok else {}
+                except Exception:
+                    row_employees[obm_id] = {}
+
+        try:
+            staff = staff_punch_summary(on_date)[0]
+        except Exception:
+            staff = {}
+
+        payload = station_people.build(
+            plans=plans,
+            row_employees=row_employees,
+            staff=staff,
+            hr_for_uid=lookup_hr_profile,
+            hr_for_associate=lookup_hr_profile_by_associate,
+            skill_profile=lookup_skill_profile,
+            match=match_slot,
+        )
+        payload["date"] = on_date.isoformat()
+        if len(_PEOPLE_CACHE) > 40:
+            _PEOPLE_CACHE.clear()
+        _PEOPLE_CACHE[cache_key] = (_time.time(), payload)
+        return Response(payload)
+
+
 class ManHourCountFromView(APIView):
     """POST /api/automation/manhour/count_from/
 

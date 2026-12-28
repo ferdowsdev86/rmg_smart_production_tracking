@@ -59,6 +59,10 @@ def layout_slots(result: dict | None) -> list[dict]:
             {
                 "name": str(o.get("operation_name") or "").strip(),
                 "smv": round(_num(o.get("smv")), 3),
+                # bulletin row id + operation id: who the bulletin assigns
+                # to the process and the skill-matrix match
+                **({"id": o["id"]} if o.get("id") is not None else {}),
+                **({"operation_id": o["operation_id"]} if o.get("operation_id") is not None else {}),
             }
             for o in slot.get("operations") or []
             if isinstance(o, dict)
