@@ -94,3 +94,22 @@ def test_assigned_person_found_on_a_machine_outside_the_layout():
     assert x["assigned_station"] is None and x["skill"] is None
     # machines placed in the layout are not repeated in the per-machine list
     assert "310001" not in out["machines"]
+
+
+# ---- an operator's own output on a machine (from their scans) --------------
+
+def test_operator_pieces_by_hour():
+    from datetime import datetime
+
+    qty = {"B1": 20, "B2": 31, "B3": 40}
+    scans = [
+        (datetime(2026, 12, 28, 8, 5), ""),        # login punch, no bundle
+        (datetime(2026, 12, 28, 8, 20), "B1"),
+        (datetime(2026, 12, 28, 8, 50), "B2"),
+        (datetime(2026, 12, 28, 10, 10), "B3"),
+        (datetime(2026, 12, 28, 12, 9), "0"),      # logout punch
+    ]
+    total, by_hour = sp.operator_pieces(scans, lambda b: qty.get(b, 0))
+    assert total == 91
+    assert by_hour == {"8": 51, "10": 40}
+    assert sp.operator_pieces([], qty.get) == (0, {})

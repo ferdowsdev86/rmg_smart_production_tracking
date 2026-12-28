@@ -29,6 +29,30 @@ SKILL_LABEL = {
 }
 
 
+def operator_pieces(scans, qty_of: Callable, wall: Callable | None = None) -> tuple[int, dict[str, int]]:
+    """Pieces one operator produced on one machine, from their own scans.
+
+    ``scans``  = [(logged_at, flag9), …] of that operator on that machine
+    ``qty_of`` = bundle qty of a scanned barcode
+    ``wall``   = logged_at → wall-clock datetime of the sewing floor
+
+    Counted exactly like the machine's hourly output (bundle qty of every
+    scanned barcode, bucketed by the hour of the scan), so the operators of
+    a machine add up to the machine's output. Returns (total, {hour: pcs}).
+    """
+    by_hour: dict[int, int] = {}
+    for logged_at, flag9 in scans:
+        key = (flag9 or "").strip() if isinstance(flag9, str) else str(flag9 or "")
+        if key in ("", "0"):
+            continue
+        at = (wall(logged_at) if wall else None) or logged_at
+        by_hour[at.hour] = by_hour.get(at.hour, 0) + int(qty_of(flag9) or 0)
+    return (
+        int(sum(by_hour.values())),
+        {str(h): int(v) for h, v in sorted(by_hour.items()) if v},
+    )
+
+
 def slot_key(plan: dict, slot: dict) -> str:
     """Stable key of one station of a plan (matches the dashboard rows)."""
     no = slot.get("slot_no") if slot.get("slot_no") is not None else slot.get("station_no")
