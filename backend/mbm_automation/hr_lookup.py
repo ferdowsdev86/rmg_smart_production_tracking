@@ -117,6 +117,29 @@ def _lookup_hr_profile_uncached(uid: str) -> dict[str, Any] | None:
     return _profile_from_row(row)
 
 
+def lookup_hr_profile_by_associate(associate_id: str) -> dict[str, Any] | None:
+    """The employee with exactly this HR associate id (same 10 min cache).
+    Unlike ``lookup_hr_profile`` it never matches a temp id or an RFID code."""
+    assoc = (associate_id or "").strip()
+    if not assoc:
+        return None
+    import time as _time
+
+    key = f"associate:{assoc}"
+    hit = _HR_PROFILE_CACHE.get(key)
+    if hit is not None and (_time.time() - hit[0]) < _HR_PROFILE_TTL_SECONDS:
+        return hit[1]
+    row = (
+        _active_hr_qs()
+        .filter(associate_id=assoc)
+        .only("as_name", "as_pic", "associate_id", "temp_id", "as_rfid_code", "as_designation_id", "new_department_id")
+        .first()
+    )
+    profile = _profile_from_row(row) if row is not None else None
+    _HR_PROFILE_CACHE[key] = (_time.time(), profile)
+    return profile
+
+
 _SEWING_DEPT_CACHE: tuple[float, frozenset] | None = None
 
 

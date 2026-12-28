@@ -13,7 +13,9 @@ from rest_framework.decorators import api_view
 from rest_framework.response import Response
 
 from line_planner import erp_bulletin, erp_data, layout_store, machine_types
-from line_planner.balancer import balance_line, layout_from_bulletin, layout_id_status
+from line_planner.balancer import (
+    balance_line, bulletin_employee, layout_from_bulletin, layout_id_status,
+)
 
 
 def _f(v, default=None):
@@ -179,30 +181,37 @@ def erp_assign_view(request):
 def erp_operators_view(request):
     """POST /api/line-planner/erp/operators/
 
-    Body: ``{date?, machine_nos:[...]}`` or, to also get the skill-matrix match,
-    ``{date?, machines:[{no, machine_type, operations:[{operation_id, operation_name}]}]}``.
+    Body: ``{date?, obm_id?, machines:[{key?, no?, machine_type,
+    operations:[{id?, operation_id, operation_name}]}]}`` (or the older
+    ``{date?, machine_nos:[...]}``).
 
-    For the given date, resolves the operator punched into each assigned machine
-    (date-wise machine punch record) with name, designation and photo from HR,
-    and — when the assigned operations are supplied — the operator's skill-matrix
-    fit for that operation (top skill, assigned skill, and a red/yellow/green
-    level). Returns a map keyed by machine number.
+    Who works at each position, with name, designation and photo from HR and
+    the skill-matrix fit for the position's operation(s) (top skill, assigned
+    skill, red/yellow/green level):
+
+    * the employee the Operation Bulletin assigns — when ``obm_id`` is given
+      and a row of the position (``operations[].id``) carries an Employee ID;
+    * otherwise whoever punched into the position's machine on ``date``.
+
+    Returns a map keyed by ``key`` (or the machine number when no key is sent);
+    each operator says where it came from in ``source`` (bulletin | punch).
     """
     # imported lazily so the live-ERP planner has no hard dependency on the
     # sewing-automation app unless this endpoint is actually called
-    from mbm_automation.hr_lookup import lookup_hr_profile
+    from mbm_automation.hr_lookup import lookup_hr_profile, lookup_hr_profile_by_associate
     from mbm_automation.sewing_analysis import resolve_active_machin_user
     from mbm_automation.skill_matrix import lookup_skill_profile, match_slot
 
     d = request.data or {}
     machines = d.get("machines")
     if isinstance(machines, list):
-        # normalise {no, machine_type, operations[]} entries
+        # normalise {key, no, machine_type, operations[]} entries
         entries = []
         for m in machines:
             if not isinstance(m, dict):
                 continue
             entries.append({
+                "key": m.get("key"),
                 "no": m.get("no"),
                 "machine_type": m.get("machine_type"),
                 "operations": m.get("operations") or [],
@@ -211,16 +220,22 @@ def erp_operators_view(request):
         machine_nos = d.get("machine_nos") or []
         if not isinstance(machine_nos, list):
             return Response({"detail": "machine_nos[] or machines[] is required."}, status=400)
-        entries = [{"no": n, "machine_type": None, "operations": []} for n in machine_nos]
+        entries = [{"key": None, "no": n, "machine_type": None, "operations": []} for n in machine_nos]
+
+    # the bulletin's own assignment — only of a bulletin the active unit may see
+    row_employees: dict = {}
+    obm_id = _i(d.get("obm_id"))
+    if obm_id and erp_data.get_style(obm_id):
+        row_employees = erp_bulletin.row_employees(obm_id)
 
     # unit-wise separation: only machines of the active unit are looked up
     from core.units import current_unit_id
 
+    own_machines = None
     if current_unit_id() is not None:
         from mbm_automation.models import LineLayout
 
-        own = {str(m) for m in LineLayout.objects.values_list("machin_no", flat=True)}
-        entries = [e for e in entries if str(e.get("no")) in own]
+        own_machines = {str(m) for m in LineLayout.objects.values_list("machin_no", flat=True)}
 
     date_str = (d.get("date") or "").strip()
     try:
@@ -230,36 +245,45 @@ def erp_operators_view(request):
     except ValueError:
         on_date = timezone.localdate()
 
-    operators: dict[str, dict | None] = {}
-    # resolved operator (uid + hr + skill profile) cached per machine within request
-    resolved: dict[int, dict | None] = {}
-    for ent in entries:
-        raw = ent["no"]
+    def person(uid, hr):
+        hr = hr or {}
+        return {
+            "operator_id": uid,
+            "name": hr.get("operator_name") or uid,
+            "designation": hr.get("operator_designation") or "",
+            "photo_url": hr.get("operator_photo_url"),
+            "_profile": lookup_skill_profile(hr.get("hr_associate_id") or None, hr.get("hr_temp_id")),
+        }
+
+    # resolved people cached within the request: per employee id / per machine
+    by_employee: dict[str, dict] = {}
+    by_machine: dict[int, dict | None] = {}
+
+    def punched(raw):
+        if own_machines is not None and str(raw) not in own_machines:
+            return None
         try:
             machin_id = int(raw)
         except (TypeError, ValueError):
-            operators[str(raw)] = None
-            continue
-
-        base = resolved.get(machin_id)
-        if base is None and machin_id not in resolved:
+            return None
+        if machin_id not in by_machine:
             uid = resolve_active_machin_user(machin_id, on_date)
-            base = None
-            if uid:
-                hr = lookup_hr_profile(uid) or {}
-                base = {
-                    "operator_id": uid,
-                    "name": hr.get("operator_name") or uid,
-                    "designation": hr.get("operator_designation") or "",
-                    "photo_url": hr.get("operator_photo_url"),
-                    "_profile": lookup_skill_profile(
-                        hr.get("hr_associate_id"), hr.get("hr_temp_id")
-                    ),
-                }
-            resolved[machin_id] = base
+            by_machine[machin_id] = person(uid, lookup_hr_profile(uid)) if uid else None
+        return by_machine[machin_id]
+
+    operators: dict[str, dict | None] = {}
+    for ent in entries:
+        key = str(ent["key"] if ent.get("key") not in (None, "") else ent["no"])
+        emp = bulletin_employee(ent["operations"], row_employees)
+        if emp:
+            if emp not in by_employee:
+                by_employee[emp] = person(emp, lookup_hr_profile_by_associate(emp))
+            base, source = by_employee[emp], "bulletin"
+        else:
+            base, source = punched(ent["no"]), "punch"
 
         if base is None:
-            operators[str(raw)] = None
+            operators[key] = None
             continue
 
         profile = base.get("_profile")
@@ -271,7 +295,7 @@ def erp_operators_view(request):
         if eff is None and profile:
             eff = profile.get("avg_efficiency")
 
-        operators[str(raw)] = {
+        operators[key] = {
             "operator_id": base["operator_id"],
             "name": base["name"],
             "designation": base["designation"],
@@ -279,6 +303,7 @@ def erp_operators_view(request):
             "grade": (profile or {}).get("process_grade"),
             "efficiency": eff,
             "skill": skill,
+            "source": source,
         }
 
     return Response({"date": on_date.isoformat(), "operators": operators})

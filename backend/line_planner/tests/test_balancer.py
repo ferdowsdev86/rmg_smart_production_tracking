@@ -159,3 +159,17 @@ def test_several_processes_on_one_layout_id():
     assert [s["row"] for s in slots] == ["A", "A", "B", "B"]
     assert slots[0]["side"] == "input" and slots[-1]["side"] == "output"
     assert r["target_per_hour"] == 100
+
+
+def test_bulletin_employee_of_a_position():
+    from line_planner.balancer import bulletin_employee
+
+    rows = {874: "21A0001", 907: "21A0002"}
+    # the row's own employee
+    assert bulletin_employee([{"id": 874}], rows) == "21A0001"
+    # several processes at one position: the first row that names somebody
+    assert bulletin_employee([{"id": 900}, {"id": "907"}], rows) == "21A0002"
+    # nobody written, or a position without bulletin rows (auto balance)
+    assert bulletin_employee([{"id": 900}], rows) is None
+    assert bulletin_employee([{"operation_id": 5}], rows) is None
+    assert bulletin_employee(None, rows) is None

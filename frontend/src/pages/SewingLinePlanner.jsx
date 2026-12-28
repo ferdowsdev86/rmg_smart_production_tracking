@@ -43,7 +43,6 @@ export default function SewingLinePlanner() {
     arrange: "bulletin", // by the bulletin's Layout ID when it has them, else auto balance
   });
   const [result, setResult] = useState(null);
-  const [editSlot, setEditSlot] = useState(null); // slot_no being edited
   const [punchDate, setPunchDate] = useState(() => new Date().toISOString().slice(0, 10));
 
   const stylesQ = useQuery({
@@ -142,23 +141,22 @@ export default function SewingLinePlanner() {
     () => [...new Set(operators.map((s) => s.machine_type))],
     [operators]
   );
-  // machine numbers already taken, so each operator picks an unused one
-  const usedMachines = useMemo(
-    () => operators.map((o) => o.machine_no).filter(Boolean),
-    [operators]
-  );
-  const assignedCount = usedMachines.length;
+  const assignedCount = operators.filter((o) => o.machine_no).length;
 
-  // date-wise machine punch record → operator per assigned machine, plus the
-  // operator's skill-matrix fit for the operation(s) on that machine
-  const machinePayload = useMemo(
+  // who works at each position, with the skill-matrix fit for its operation(s):
+  // the employee the Operation Bulletin assigns to the row (positions arranged
+  // by the bulletin send their row ids), else the date-wise machine punch
+  const obmId = result?.inputs?.obm_id ?? null;
+  const positionPayload = useMemo(
     () =>
       operators
-        .filter((o) => o.machine_no)
+        .filter((o) => o.machine_no || o.layout_id)
         .map((o) => ({
-          no: o.machine_no,
+          key: o.slot_no,
+          no: o.machine_no || null,
           machine_type: o.machine_type,
           operations: (o.operations || []).map((op) => ({
+            id: o.layout_id ? op.id : undefined,
             operation_id: op.operation_id,
             operation_name: op.operation_name,
           })),
@@ -166,14 +164,14 @@ export default function SewingLinePlanner() {
     [operators]
   );
   const operatorsQ = useQuery({
-    queryKey: ["lp-erp-operators", punchDate, JSON.stringify(machinePayload)],
+    queryKey: ["lp-erp-operators", punchDate, obmId, JSON.stringify(positionPayload)],
     queryFn: () =>
       api
-        .post("/line-planner/erp/operators/", { date: punchDate, machines: machinePayload })
+        .post("/line-planner/erp/operators/", { date: punchDate, obm_id: obmId, machines: positionPayload })
         .then((r) => r.data),
-    enabled: !!token && machinePayload.length > 0,
+    enabled: !!token && positionPayload.length > 0,
   });
-  const operatorByMachine = operatorsQ.data?.operators || {};
+  const operatorBySlot = operatorsQ.data?.operators || {};
 
   // serpentine layout: left = odd slots, right = even, input (slot 1/2) at bottom
   const [leftSlots, rightSlots] = useMemo(() => {
@@ -208,18 +206,6 @@ export default function SewingLinePlanner() {
         return { type: t, required: req[t], available: a ?? 0, shortage: Math.max(0, req[t] - (a ?? 0)) };
       });
   }, [result, machinesQ.data]);
-
-  function pickMachine(slotNo, machine_no, machine_id) {
-    setResult((r) => ({
-      ...r,
-      operators: (r.operators ?? []).map((s) =>
-        s.slot_no === slotNo
-          ? { ...s, machine_no, machine_id, machine_missing: !machine_no, machine_actual_type: null, type_match: null }
-          : s
-      ),
-    }));
-    setEditSlot(null);
-  }
 
   const canGenerate = !!styleId && (form.manpower || form.target_per_hour || style);
 
@@ -366,27 +352,17 @@ export default function SewingLinePlanner() {
                 slots={leftSlots}
                 color={colorFor}
                 typeOrder={typeOrder}
-                operatorByMachine={operatorByMachine}
+                operatorBySlot={operatorBySlot}
                 operatorsLoading={operatorsQ.isFetching}
-                editSlot={editSlot}
-                setEditSlot={setEditSlot}
-                lineNo={result.line?.line_no}
-                floor={result.line?.floor}
-                usedMachines={usedMachines}
-                onPick={pickMachine}
+                punchDate={punchDate}
               />
               <LayoutColumn
                 slots={rightSlots}
                 color={colorFor}
                 typeOrder={typeOrder}
-                operatorByMachine={operatorByMachine}
+                operatorBySlot={operatorBySlot}
                 operatorsLoading={operatorsQ.isFetching}
-                editSlot={editSlot}
-                setEditSlot={setEditSlot}
-                lineNo={result.line?.line_no}
-                floor={result.line?.floor}
-                usedMachines={usedMachines}
-                onPick={pickMachine}
+                punchDate={punchDate}
               />
             </div>
           </div>
@@ -426,7 +402,7 @@ export default function SewingLinePlanner() {
 }
 
 // one serpentine column of the Line Layout table (dense, GSD-style grid)
-const ROW_GRID = "grid grid-cols-[76px_minmax(0,1fr)_24px_140px] items-center gap-x-1.5";
+const ROW_GRID = "grid grid-cols-[84px_minmax(0,1fr)_24px_140px] items-center gap-x-1.5";
 
 // skill-match colour indicator (red / yellow / green)
 const SKILL_STYLE = {
@@ -435,10 +411,7 @@ const SKILL_STYLE = {
   red: { bar: "#ef4444", chip: "bg-rose-500", soft: "bg-rose-50 text-rose-600", label: "No skill" },
 };
 
-function LayoutColumn({
-  slots, color, typeOrder, operatorByMachine, operatorsLoading,
-  editSlot, setEditSlot, lineNo, floor, usedMachines, onPick,
-}) {
+function LayoutColumn({ slots, color, typeOrder, operatorBySlot, operatorsLoading, punchDate }) {
   return (
     <div className="min-w-0 lg:px-3">
       <div className={`${ROW_GRID} sticky top-0 z-10 border-b border-slate-200 bg-slate-50 px-1 py-1.5 text-[10px] font-bold uppercase tracking-wide text-slate-500`}>
@@ -454,14 +427,9 @@ function LayoutColumn({
             op={op}
             zebra={idx % 2 === 1}
             color={color(op.machine_type, typeOrder)}
-            operator={op.machine_no ? operatorByMachine[op.machine_no] : null}
+            operator={operatorBySlot[op.slot_no] ?? null}
             operatorsLoading={operatorsLoading}
-            editing={editSlot === op.slot_no}
-            onEdit={() => setEditSlot(editSlot === op.slot_no ? null : op.slot_no)}
-            lineNo={lineNo}
-            floor={floor}
-            exclude={usedMachines.filter((m) => m !== op.machine_no)}
-            onPick={(no, id) => onPick(op.slot_no, no, id)}
+            punchDate={punchDate}
           />
         ))}
         {slots.length === 0 ? <div className="py-8 text-center text-xs text-slate-400">—</div> : null}
@@ -470,7 +438,7 @@ function LayoutColumn({
   );
 }
 
-function StationRow({ op, color, operator, operatorsLoading, editing, onEdit, lineNo, floor, exclude, onPick, zebra }) {
+function StationRow({ op, color, operator, operatorsLoading, punchDate, zebra }) {
   const shared = op.operator_count > 1;
   const isHelper = /HELP/i.test(op.machine_type || "");
   const rowBg = op.is_bottleneck ? "bg-rose-50" : zebra ? "bg-slate-50/60" : "bg-white";
@@ -483,10 +451,7 @@ function StationRow({ op, color, operator, operatorsLoading, editing, onEdit, li
           <span className="rounded px-1 py-px text-[9px] font-bold uppercase leading-tight text-white" style={{ background: color }}>
             {op.machine_type}
           </span>
-          <MachinePicker
-            op={op} editing={editing} onEdit={onEdit}
-            lineNo={lineNo} floor={floor} exclude={exclude} onPick={onPick}
-          />
+          <MachineTag op={op} />
         </div>
       </div>
 
@@ -519,9 +484,9 @@ function StationRow({ op, color, operator, operatorsLoading, editing, onEdit, li
         ))}
       </div>
 
-      {/* Employee (date-wise machine punch) */}
+      {/* Employee: the bulletin's own assignment, else the machine punch of the date */}
       <div>
-        <OperatorCell operator={operator} loading={operatorsLoading} hasMachine={!!op.machine_no} />
+        <OperatorCell operator={operator} loading={operatorsLoading} hasMachine={!!op.machine_no} punchDate={punchDate} />
       </div>
     </div>
   );
@@ -597,61 +562,45 @@ function AssignNote({ summary: sm }) {
         <>
           {" "}
           <b>Still without a machine:</b> {sm.short.map((x) => `${x.machine_type} × ${x.count}`).join(", ")}. No free machine of
-          these types is recorded on the line — set each machine&apos;s real type in <b>Machine List</b>, or pick a machine
-          by hand on the position.
+          these types is recorded on the line — set each machine&apos;s real type in <b>Machine List</b>, then press
+          Assign machines again.
         </>
       )}
     </div>
   );
 }
 
-function MachinePicker({ op, editing, onEdit, lineNo, floor, exclude, onPick }) {
-  const token = useAuthStore((s) => s.accessToken);
-  const avail = useQuery({
-    queryKey: ["lp-avail", lineNo, op.machine_type, exclude.join(",")],
-    queryFn: () =>
-      api
-        .get("/line-planner/erp/available-machines/", {
-          params: { line_no: lineNo, floor, type: op.machine_type, exclude: exclude.join(",") },
-        })
-        .then((r) => r.data),
-    enabled: !!token && editing && !!lineNo,
-  });
+// the machine "Assign machines" put on the position (nothing for a helper or
+// iron position, which needs no machine)
+function MachineTag({ op }) {
+  if (op.machine_missing) {
+    return (
+      <span className="rounded bg-rose-100 px-1 text-[9px] leading-tight text-rose-700" title={`No ${op.machine_type || ""} machine assigned`}>
+        no mc
+      </span>
+    );
+  }
+  if (!op.machine_no) return null;
   return (
-    <div className="w-full">
-      <button
-        type="button"
-        onClick={onEdit}
-        className={`w-full truncate rounded px-1 text-center text-[9px] leading-tight ${op.machine_missing ? "bg-rose-100 text-rose-700" : "bg-slate-100 text-slate-600"}`}
-        title={op.machine_missing ? `No ${op.machine_type || ""} machine assigned` : op.machine_no ? `${op.machine_no}${op.machine_actual_type ? ` · ${op.machine_actual_type}` : ""}` : "Pick machine"}
-      >
-        {op.machine_missing ? "no mc" : op.machine_no || "— pick —"}
-      </button>
-      {editing ? (
-        <select
-          autoFocus
-          className="mt-1 w-full rounded border border-slate-300 text-[11px]"
-          value={op.machine_no || ""}
-          onChange={(e) => {
-            const m = (avail.data || []).find((x) => x.machine_no === e.target.value);
-            onPick(e.target.value || null, m?.id ?? null);
-          }}
-        >
-          <option value="">— none —</option>
-          {(avail.data || []).map((m, i) => (
-            <option key={`${m.id}-${i}`} value={m.machine_no}>
-              {m.machine_no} ({m.machine_type}){m.same_line ? "" : ` · L${m.line_no}`}{m.type_match ? "" : " ⚠"}
-            </option>
-          ))}
-        </select>
-      ) : null}
-    </div>
+    <span
+      className="rounded bg-slate-100 px-1 text-[9px] leading-tight tabular-nums text-slate-600"
+      title={`Machine ${op.machine_no}${op.machine_actual_type ? ` · ${op.machine_actual_type}` : ""}`}
+    >
+      {op.machine_no}
+    </span>
   );
 }
 
-function OperatorCell({ operator, loading, hasMachine }) {
-  if (!hasMachine) return <span className="text-[11px] text-slate-300">—</span>;
-  if (!operator) return <span className="text-[10px] text-slate-400">{loading ? "…" : "no punch"}</span>;
+function OperatorCell({ operator, loading, hasMachine, punchDate }) {
+  if (!operator) {
+    if (loading) return <span className="text-[10px] text-slate-400">…</span>;
+    return hasMachine
+      ? <span className="text-[10px] text-slate-400">no punch</span>
+      : <span className="text-[11px] text-slate-300">—</span>;
+  }
+  const from = operator.source === "bulletin"
+    ? "Assigned in the Operation Bulletin"
+    : `Punched into this machine on ${punchDate}`;
 
   const skill = operator.skill || {};
   const sty = SKILL_STYLE[skill.level] || null;         // null = ungraded
@@ -659,7 +608,7 @@ function OperatorCell({ operator, loading, hasMachine }) {
   const assigned = skill.assigned_skill;
 
   return (
-    <div className="flex items-stretch gap-1.5">
+    <div className="flex items-stretch gap-1.5" title={`${operator.name} · ${operator.operator_id} · ${from}`}>
       {/* colour indicator: red = no skill, yellow = not top, green = top skill */}
       <span
         className="w-1 flex-shrink-0 rounded-full"
