@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import toast from "react-hot-toast";
 import { Link, useSearchParams } from "react-router-dom";
@@ -10,9 +10,11 @@ import {
   Zap,
   Save,
   FolderDown,
+  ScanLine,
 } from "lucide-react";
 
 import api from "../lib/api";
+import IotAssignDialog from "../components/lineplanner/IotAssignDialog";
 import { useAuthStore } from "../store/useAuthStore";
 
 // one colour per machine type (badge)
@@ -31,6 +33,73 @@ const SHAPES = [
   { v: "zigzag", label: "Zig-zag" },
 ];
 
+// helper and iron positions need no machine
+const NO_MACHINE = /HELP|IRON/i;
+
+// the positions after one station got (or lost) its IoT device. A device
+// stands on one station only: taking it from another station frees that one.
+function withDevice(ops, slotNo, m) {
+  const cleared = (o) => ({
+    ...o,
+    machine_no: null,
+    machine_id: null,
+    machine_actual_type: null,
+    type_match: null,
+    transfer: null,
+    machine_missing: !NO_MACHINE.test(o.machine_type || ""),
+  });
+  return ops.map((o) => {
+    if (o.slot_no === slotNo) {
+      if (!m) return cleared(o);
+      return {
+        ...o,
+        machine_no: m.machine_no,
+        machine_id: m.id ?? null,
+        machine_actual_type: m.machine_type || null,
+        // a helper / iron position asks for no machine type, so nothing can mismatch
+        type_match: m.type_match ? "compatible" : NO_MACHINE.test(o.machine_type || "") ? null : "mismatch",
+        machine_missing: false,
+        transfer: m.same_line === false ? { machine_no: m.machine_no, from_line: m.line_no } : null,
+      };
+    }
+    return m && String(o.machine_no || "") === m.machine_no ? cleared(o) : o;
+  });
+}
+
+// the "machines matched" figures of the positions as they stand now
+function summarise(ops) {
+  const s = { positions: ops.length, assigned: 0, borrowed: 0, no_machine_needed: 0, unassigned: 0 };
+  const short = {};
+  ops.forEach((o) => {
+    if (NO_MACHINE.test(o.machine_type || "")) s.no_machine_needed += 1;
+    else if (o.machine_no) {
+      s.assigned += 1;
+      if (o.transfer) s.borrowed += 1;
+    } else {
+      s.unassigned += 1;
+      const name = (o.machine_type || "").trim() || "?";
+      short[name] = (short[name] || 0) + 1;
+    }
+  });
+  return { ...s, short: Object.keys(short).sort().map((t) => ({ machine_type: t, count: short[t] })) };
+}
+
+// The width of an element as it is now. The Line Layout picks its shape from
+// the room it really has (the sidebar takes part of a tablet's screen), not
+// from the screen width.
+function useElementWidth() {
+  const [el, setEl] = useState(null);
+  const [width, setWidth] = useState(0);
+  useLayoutEffect(() => {
+    if (!el) return undefined;
+    setWidth(Math.round(el.getBoundingClientRect().width));
+    const ro = new ResizeObserver(([e]) => setWidth(Math.round(e.contentRect.width)));
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [el]);
+  return [setEl, width];
+}
+
 export default function SewingLinePlanner() {
   const token = useAuthStore((s) => s.accessToken);
   const [styleId, setStyleId] = useState("");
@@ -43,6 +112,14 @@ export default function SewingLinePlanner() {
     arrange: "bulletin", // by the bulletin's Layout ID when it has them, else auto balance
   });
   const [result, setResult] = useState(null);
+  const [isSaved, setIsSaved] = useState(false); // the layout on screen is one that is saved
+  const [dirty, setDirty] = useState(false); // device changes not saved yet
+  const [iotSlot, setIotSlot] = useState(null); // station whose IoT device is being assigned
+  // two serpentine columns when both fit, one list on a tablet, and on a
+  // phone-sized card each station on two lines
+  const [layoutRef, layoutWidth] = useElementWidth();
+  const wide = layoutWidth >= 1180;
+  const stack = layoutWidth < 600;
   const [punchDate, setPunchDate] = useState(() => new Date().toISOString().slice(0, 10));
 
   const stylesQ = useQuery({
@@ -59,6 +136,8 @@ export default function SewingLinePlanner() {
   function selectStyle(id) {
     setStyleId(id);
     setResult(null);
+    setIsSaved(false);
+    setDirty(false);
     const s = styles.find((x) => String(x.obm_id) === String(id));
     if (s)
       setForm((f) => ({
@@ -73,6 +152,8 @@ export default function SewingLinePlanner() {
   // show a saved layout, with the inputs it was made from
   function showSaved(d) {
     setResult(d.result);
+    setIsSaved(true);
+    setDirty(false);
     const inp = d.result.inputs || {};
     setForm((f) => ({
       ...f,
@@ -136,6 +217,8 @@ export default function SewingLinePlanner() {
         .then((r) => r.data),
     onSuccess: (data) => {
       setResult(data);
+      setIsSaved(false);
+      setDirty(false);
       toast.success(data.assign_summary ? `Layout generated · ${assignedText(data.assign_summary)}` : "Layout generated");
     },
     onError: (err) => toast.error(err?.response?.data?.detail || "Generate failed"),
@@ -152,6 +235,7 @@ export default function SewingLinePlanner() {
         .then((r) => r.data),
     onSuccess: (data) => {
       setResult((r) => ({ ...r, operators: data.operators, transfers: data.transfers, assign_summary: data.summary }));
+      if (isSaved) setDirty(true);
       if (data.summary?.assigned) toast.success(assignedText(data.summary));
       else toast.error("No machine on this line matches the machine types of this layout");
     },
@@ -159,14 +243,57 @@ export default function SewingLinePlanner() {
   });
 
   // persist: save master + date-wise child, and load a saved layout back
+  // (saves run one after another, so a quick second scan cannot be overwritten
+  // by the save of the first)
   const saveMutation = useMutation({
-    mutationFn: () =>
+    scope: { id: "lp-save-layout" },
+    mutationFn: (v) =>
       api
-        .post("/line-planner/erp/save-layout/", { result, date: punchDate })
+        .post("/line-planner/erp/save-layout/", { result: v?.result || result, date: punchDate })
         .then((r) => r.data),
-    onSuccess: (d) => toast.success(`Layout saved · ${d.layout_date}`),
-    onError: (err) => toast.error(err?.response?.data?.detail || "Save failed"),
+    onSuccess: (d, v) => {
+      setIsSaved(true);
+      setDirty(false);
+      toast.success(v?.note ? `${v.note} · saved` : `Layout saved · ${d.layout_date}`);
+    },
+    onError: (err, v) => {
+      if (v?.note) setDirty(true);
+      toast.error(err?.response?.data?.detail || "Save failed");
+    },
   });
+
+  // one station gets its IoT device (scanned or picked), or loses it. On a
+  // layout that is already saved the change is saved at once; a new layout
+  // keeps it until Save layout.
+  function assignDevice(slotNo, machine) {
+    const ops = result?.operators ?? result?.stations ?? [];
+    const slot = ops.find((o) => o.slot_no === slotNo);
+    setIotSlot(null);
+    if (!slot) return;
+    if (machine ? String(slot.machine_no || "") === machine.machine_no : !slot.machine_no) return;
+    const label = slot.layout_id ?? slot.slot_no;
+    const from = machine ? ops.find((o) => o.slot_no !== slotNo && String(o.machine_no || "") === machine.machine_no) : null;
+    const nextOps = withDevice(ops, slotNo, machine);
+    const next = {
+      ...result,
+      operators: nextOps,
+      transfers: nextOps
+        .filter((o) => o.transfer)
+        .map((o) => ({ station_no: o.station_no, slot_no: o.slot_no, ...o.transfer })),
+      assign_summary: summarise(nextOps),
+    };
+    setResult(next);
+    const note = machine
+      ? `Station ${label} → device ${machine.machine_no}${from ? ` (moved from station ${from.layout_id ?? from.slot_no})` : ""}`
+      : `Station ${label}: device ${slot.machine_no} removed`;
+    if (machine && !machine.type_match && !NO_MACHINE.test(slot.machine_type || ""))
+      toast(`${machine.machine_no} is ${machine.machine_type || "of an unknown type"} — station ${label} asks for ${slot.machine_type}`, { icon: "⚠️" });
+    if (isSaved) saveMutation.mutate({ result: next, note });
+    else {
+      setDirty(true);
+      toast.success(`${note} — press Save layout to keep it`);
+    }
+  }
 
   const loadMutation = useMutation({
     mutationFn: () => savedLayout(style, styleId),
@@ -187,6 +314,18 @@ export default function SewingLinePlanner() {
     [operators]
   );
   const assignedCount = operators.filter((o) => o.machine_no).length;
+  // which station each device stands on now
+  const usedBy = useMemo(() => {
+    const m = {};
+    operators.forEach((o) => {
+      if (o.machine_no) m[String(o.machine_no)] = o.layout_id ?? o.slot_no;
+    });
+    return m;
+  }, [operators]);
+  const iotOp = iotSlot == null ? null : operators.find((o) => o.slot_no === iotSlot) || null;
+  // stations that need a machine, and how many of them still have no device
+  const machineStations = operators.filter((o) => !NO_MACHINE.test(o.machine_type || ""));
+  const needDevice = machineStations.filter((o) => !o.machine_no).length;
 
   // who works at each position, with the skill-matrix fit for its operation(s):
   // the employee the Operation Bulletin assigns to the row (positions arranged
@@ -257,10 +396,10 @@ export default function SewingLinePlanner() {
   return (
     <div className="space-y-4">
       <header className="flex flex-col gap-1">
-        <h1 className="flex items-center gap-2 text-2xl font-semibold text-slate-900">
+        <h1 className="flex items-center gap-2 text-xl font-semibold text-slate-900 sm:text-2xl">
           <ListTree className="h-6 w-6 text-primary" /> Sewing Line Layout Planner
         </h1>
-        <p className="text-sm text-slate-600">
+        <p className="hidden text-sm text-slate-600 sm:block">
           Pick a style (live OB from <code>mbm_ie</code>) and generate a balanced line layout;
           assign real machines from <code>line_layout</code>. The style&apos;s operations are edited
           in the <Link to="/operation-bulletin" className="font-semibold text-teal-700 underline">Operation Bulletin</Link> menu.
@@ -268,9 +407,9 @@ export default function SewingLinePlanner() {
       </header>
 
       {/* inputs */}
-      <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-card">
-        <div className="grid grid-cols-1 gap-3 md:grid-cols-6">
-          <label className="md:col-span-2 flex flex-col gap-1">
+      <div className="rounded-2xl border border-slate-200 bg-white p-3 shadow-card sm:p-4">
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 xl:grid-cols-6">
+          <label className="col-span-2 flex flex-col gap-1 sm:col-span-4 xl:col-span-2">
             <span className="text-xs font-semibold uppercase tracking-wide text-slate-500">Style (OB)</span>
             <select
               value={styleId}
@@ -293,19 +432,19 @@ export default function SewingLinePlanner() {
           <Field label="Efficiency %"><input type="number" value={form.efficiency} onChange={update("efficiency")} className={inputCls} placeholder="60" /></Field>
           <Field label="Working hrs"><input type="number" value={form.working_hours} onChange={update("working_hours")} className={inputCls} placeholder="8" /></Field>
         </div>
-        <div className="mt-3 flex flex-wrap items-end gap-2">
-          <Field label="Line shape" className="w-44">
+        <div className="mt-3 grid grid-cols-2 items-end gap-2 md:flex md:flex-wrap">
+          <Field label="Line shape" className="md:w-44">
             <select value={form.shape} onChange={update("shape")} className={inputCls}>
               {SHAPES.map((s) => <option key={s.v} value={s.v}>{s.label}</option>)}
             </select>
           </Field>
-          <Field label="Arrange by" className="w-56">
+          <Field label="Arrange by" className="md:w-56">
             <select value={form.arrange} onChange={update("arrange")} className={inputCls} title="Bulletin layout ID: every operation row sits at the position its Layout ID names. Auto balance: the planner groups and orders the operations itself.">
               <option value="bulletin">Bulletin layout ID</option>
               <option value="auto">Auto balance</option>
             </select>
           </Field>
-          <div className="ml-auto flex flex-wrap gap-2">
+          <div className="col-span-2 grid grid-cols-2 gap-2 sm:flex sm:flex-wrap md:ml-auto [&>*]:justify-center">
             {styleId ? (
               <Link to={`/operation-bulletin?edit=${styleId}`} className={btnSecondary} title="Open this style's operation bulletin">
                 <ClipboardList className="h-4 w-4" /> Operation Bulletin
@@ -333,7 +472,7 @@ export default function SewingLinePlanner() {
       {result ? (
         <>
           {/* metrics */}
-          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
+          <div className="grid grid-cols-3 gap-2 sm:gap-3 lg:grid-cols-6">
             <Metric label="Total SMV" value={result.total_smv} />
             <Metric label="Target / hr" value={result.target_per_hour} />
             <Metric label="Day target" value={result.day_target} />
@@ -358,12 +497,12 @@ export default function SewingLinePlanner() {
           ) : null}
 
           {/* Line Layout table (serpentine two-column floor view) */}
-          <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-card">
+          <div ref={layoutRef} className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-card">
             <div className="flex flex-col gap-2 bg-gradient-to-r from-cyan-500 to-teal-500 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
-              <span className="text-center text-base font-bold tracking-wide text-white sm:text-left">
+              <span className="whitespace-nowrap text-center text-base font-bold tracking-wide text-white sm:text-left">
                 Line Layout
               </span>
-              <div className="flex items-center justify-center gap-3 text-xs text-cyan-50">
+              <div className="flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-xs text-cyan-50">
                 <span>{result.style?.stl_no} · {result.style?.hr_line_name} · {operators.length} {result.arranged_by === "bulletin" ? "stations" : "operators"}</span>
                 <label className="flex items-center gap-1">
                   <span className="uppercase tracking-wide">Punch date</span>
@@ -384,25 +523,59 @@ export default function SewingLinePlanner() {
               <span className="flex items-center gap-1"><span className="h-2.5 w-2.5 rounded-full bg-rose-500" /> No skill match</span>
               <span className="flex items-center gap-1"><span className="h-2.5 w-2.5 rounded-full bg-slate-300" /> Not in matrix</span>
             </div>
-            <div className="grid grid-cols-1 gap-y-0 lg:grid-cols-2 lg:divide-x lg:divide-slate-200">
-              <LayoutColumn
-                slots={leftSlots}
-                color={colorFor}
-                typeOrder={typeOrder}
-                operatorBySlot={operatorBySlot}
-                operatorsLoading={operatorsQ.isFetching}
-                punchDate={punchDate}
-              />
-              <LayoutColumn
-                slots={rightSlots}
-                color={colorFor}
-                typeOrder={typeOrder}
-                operatorBySlot={operatorBySlot}
-                operatorsLoading={operatorsQ.isFetching}
-                punchDate={punchDate}
-              />
+            {/* IoT devices: how many stations have one, and how to give one */}
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-slate-100 px-4 py-1.5 text-[11px] text-slate-600">
+              <span className="inline-flex items-center gap-1 font-semibold text-teal-700">
+                <ScanLine className="h-3.5 w-3.5" /> IoT devices {machineStations.length - needDevice}/{machineStations.length}
+              </span>
+              <span className="text-slate-500">
+                Tap the scan button of a station to scan the machine&apos;s QR label or pick the device from the list.
+              </span>
+              {needDevice ? <span className="rounded bg-rose-100 px-1.5 py-0.5 font-semibold text-rose-700">{needDevice} without a device</span> : null}
             </div>
+            {wide ? (
+              // serpentine two-column floor view
+              <div className="grid grid-cols-2 divide-x divide-slate-200">
+                {[leftSlots, rightSlots].map((slots, i) => (
+                  <LayoutColumn
+                    key={i}
+                    slots={slots}
+                    color={colorFor}
+                    typeOrder={typeOrder}
+                    operatorBySlot={operatorBySlot}
+                    operatorsLoading={operatorsQ.isFetching}
+                    punchDate={punchDate}
+                    onIot={setIotSlot}
+                  />
+                ))}
+              </div>
+            ) : (
+              // tablet / phone: one list in station order
+              <LayoutColumn
+                slots={operators}
+                color={colorFor}
+                typeOrder={typeOrder}
+                operatorBySlot={operatorBySlot}
+                operatorsLoading={operatorsQ.isFetching}
+                punchDate={punchDate}
+                onIot={setIotSlot}
+                stack={stack}
+              />
+            )}
           </div>
+
+          {/* device changes of a layout that is not saved yet */}
+          {dirty ? (
+            <div className="sticky bottom-[4.5rem] z-20 flex md:bottom-2 flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-300 bg-amber-50 px-4 py-2 text-sm text-amber-900 shadow-lg">
+              <span>
+                <b>Not saved yet.</b>
+                <span className="hidden sm:inline"> The dashboards use the saved layout — save it to keep the device changes.</span>
+              </span>
+              <button type="button" disabled={saveMutation.isPending} onClick={() => saveMutation.mutate()} className={btnPrimary}>
+                <Save className="h-4 w-4" /> Save layout
+              </button>
+            </div>
+          ) : null}
 
           {/* machine summary */}
           <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-card">
@@ -440,12 +613,29 @@ export default function SewingLinePlanner() {
           )}
         </div>
       )}
+
+      {iotOp ? (
+        <IotAssignDialog
+          key={iotOp.slot_no}
+          slot={iotOp}
+          lineNo={result?.line?.line_no}
+          floor={result?.line?.floor}
+          usedBy={usedBy}
+          onAssign={(m) => assignDevice(iotOp.slot_no, m)}
+          onClose={() => setIotSlot(null)}
+        />
+      ) : null}
     </div>
   );
 }
 
 // one serpentine column of the Line Layout table (dense, GSD-style grid)
-const ROW_GRID = "grid grid-cols-[84px_minmax(0,1fr)_24px_140px] items-center gap-x-1.5";
+// a station on one line: machine | operation | IoT device | SMV | employee
+const ROW_WIDE = "grid grid-cols-[84px_minmax(0,1fr)_96px_30px_minmax(0,150px)] items-center gap-x-2";
+// a station on two lines (phone, or a tablet with the menu open): machine |
+// operation with its SMV (the name wraps instead of being cut), then IoT
+// device | employee
+const ROW_STACK = "grid grid-cols-[92px_minmax(0,1fr)] items-center gap-x-2 gap-y-1.5";
 
 // skill-match colour indicator (red / yellow / green)
 const SKILL_STYLE = {
@@ -454,15 +644,18 @@ const SKILL_STYLE = {
   red: { bar: "#ef4444", chip: "bg-rose-500", soft: "bg-rose-50 text-rose-600", label: "No skill" },
 };
 
-function LayoutColumn({ slots, color, typeOrder, operatorBySlot, operatorsLoading, punchDate }) {
+function LayoutColumn({ slots, color, typeOrder, operatorBySlot, operatorsLoading, punchDate, onIot, stack = false }) {
   return (
-    <div className="min-w-0 lg:px-3">
-      <div className={`${ROW_GRID} sticky top-0 z-10 border-b border-slate-200 bg-slate-50 px-1 py-1.5 text-[10px] font-bold uppercase tracking-wide text-slate-500`}>
-        <span className="text-center">Machine</span>
-        <span>Operation</span>
-        <span className="text-right">SMV</span>
-        <span className="pl-1">Employee</span>
-      </div>
+    <div className={`min-w-0 ${stack ? "" : "px-3"}`}>
+      {stack ? null : (
+        <div className={`${ROW_WIDE} sticky top-0 z-10 border-b border-slate-200 bg-slate-50 px-1 py-1.5 text-[10px] font-bold uppercase tracking-wide text-slate-500`}>
+          <span className="text-center">Machine</span>
+          <span>Operation</span>
+          <span className="text-center">IoT device</span>
+          <span className="text-right">SMV</span>
+          <span className="pl-1">Employee</span>
+        </div>
+      )}
       <div>
         {slots.map((op, idx) => (
           <StationRow
@@ -473,6 +666,8 @@ function LayoutColumn({ slots, color, typeOrder, operatorBySlot, operatorsLoadin
             operator={operatorBySlot[op.slot_no] ?? null}
             operatorsLoading={operatorsLoading}
             punchDate={punchDate}
+            onIot={onIot}
+            stack={stack}
           />
         ))}
         {slots.length === 0 ? <div className="py-8 text-center text-xs text-slate-400">—</div> : null}
@@ -481,12 +676,12 @@ function LayoutColumn({ slots, color, typeOrder, operatorBySlot, operatorsLoadin
   );
 }
 
-function StationRow({ op, color, operator, operatorsLoading, punchDate, zebra }) {
+function StationRow({ op, color, operator, operatorsLoading, punchDate, zebra, onIot, stack }) {
   const shared = op.operator_count > 1;
   const isHelper = /HELP/i.test(op.machine_type || "");
   const rowBg = op.is_bottleneck ? "bg-rose-50" : zebra ? "bg-slate-50/60" : "bg-white";
   return (
-    <div className={`${ROW_GRID} border-b border-slate-100 px-1 py-1.5 ${rowBg}`}>
+    <div className={`${stack ? `${ROW_STACK} px-2 py-2` : `${ROW_WIDE} px-1 py-1.5`} border-b border-slate-100 ${rowBg}`}>
       {/* Machine */}
       <div className="flex items-center gap-1.5">
         <MachineIcon badge={op.layout_id ?? op.slot_no} />
@@ -494,13 +689,17 @@ function StationRow({ op, color, operator, operatorsLoading, punchDate, zebra })
           <span className="rounded px-1 py-px text-[9px] font-bold uppercase leading-tight text-white" style={{ background: color }}>
             {op.machine_type}
           </span>
-          <MachineTag op={op} />
         </div>
       </div>
 
       {/* Operation(s) + employee type */}
       <div className="min-w-0">
-        {op.operations.map((o, i) => (
+        {stack ? op.operations.map((o, i) => (
+          <div key={`${o.id}-${i}`} className="flex items-start justify-between gap-2 text-[13px] leading-5 text-slate-700">
+            <span className="min-w-0 break-words">{o.operation_name}</span>
+            <span className="shrink-0 tabular-nums text-slate-600">{o.smv}</span>
+          </div>
+        )) : op.operations.map((o, i) => (
           <div key={`${o.id}-${i}`} className="truncate text-[13px] leading-5 text-slate-700" title={`${o.operation_name} · ${o.smv}${o.also_at?.length ? ` · same process also at layout ${o.also_at.join(", ")}` : ""}`}>
             {o.operation_name}
             {o.also_at?.length && op.operations.length > 1 ? <span className="ml-1.5 text-[10px] text-slate-400">also at {o.also_at.join(", ")}</span> : null}
@@ -520,15 +719,22 @@ function StationRow({ op, color, operator, operatorsLoading, punchDate, zebra })
         </div>
       </div>
 
-      {/* SMV(s) */}
-      <div className="text-right">
-        {op.operations.map((o, i) => (
-          <div key={`${o.id}-${i}`} className="text-[13px] leading-5 tabular-nums text-slate-600">{o.smv}</div>
-        ))}
+      {/* IoT device of the station: scan it or pick it from the list */}
+      <div className={stack ? "col-start-1 row-start-2" : ""}>
+        <IotCell op={op} isHelper={NO_MACHINE.test(op.machine_type || "")} onClick={() => onIot?.(op.slot_no)} tall={stack} />
       </div>
 
+      {/* SMV(s) — beside each operation name when the station takes two lines */}
+      {stack ? null : (
+        <div className="text-right">
+          {op.operations.map((o, i) => (
+            <div key={`${o.id}-${i}`} className="text-[13px] leading-5 tabular-nums text-slate-600">{o.smv}</div>
+          ))}
+        </div>
+      )}
+
       {/* Employee: the bulletin's own assignment, else the machine punch of the date */}
-      <div>
+      <div className={`min-w-0 ${stack ? "col-start-2 row-start-2" : ""}`}>
         <OperatorCell operator={operator} loading={operatorsLoading} hasMachine={!!op.machine_no} punchDate={punchDate} />
       </div>
     </div>
@@ -613,24 +819,50 @@ function AssignNote({ summary: sm }) {
   );
 }
 
-// the machine "Assign machines" put on the position (nothing for a helper or
-// iron position, which needs no machine)
-function MachineTag({ op }) {
-  if (op.machine_missing) {
+// The station's IoT device (the machine number the device reports under) with
+// the scan button: tap to scan the machine's QR label or pick from the list.
+function IotCell({ op, isHelper, onClick, tall }) {
+  const label = op.layout_id ?? op.slot_no;
+  const base =
+    `flex ${tall ? "h-10" : "h-8"} w-full items-center justify-center gap-1.5 rounded-lg border px-1.5 text-xs font-bold tabular-nums transition focus:outline-none focus:ring-2 focus:ring-teal-300`;
+  if (op.machine_no) {
+    const off = op.type_match === "mismatch";
     return (
-      <span className="rounded bg-rose-100 px-1 text-[9px] leading-tight text-rose-700" title={`No ${op.machine_type || ""} machine assigned`}>
-        no mc
-      </span>
+      <div className="flex flex-col items-stretch gap-0.5">
+        <button
+          type="button"
+          onClick={onClick}
+          aria-label={`Station ${label}: IoT device ${op.machine_no} — change`}
+          title={`Device ${op.machine_no}${op.machine_actual_type ? ` · ${op.machine_actual_type}` : ""} — tap to scan or pick another`}
+          className={`${base} ${off ? "border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100" : "border-teal-300 bg-teal-50 text-teal-900 hover:bg-teal-100"}`}
+        >
+          <ScanLine className="h-4 w-4 shrink-0" />
+          {op.machine_no}
+        </button>
+        {off || op.transfer ? (
+          <span className="truncate text-center text-[9px] font-semibold leading-tight text-amber-700">
+            {op.transfer ? `from line ${op.transfer.from_line}` : `${op.machine_actual_type || "other type"} ≠ ${op.machine_type}`}
+          </span>
+        ) : null}
+      </div>
     );
   }
-  if (!op.machine_no) return null;
+  const tone = op.machine_missing
+    ? "border-dashed border-rose-300 bg-rose-50 text-rose-700 hover:bg-rose-100"
+    : isHelper
+      ? "border-dashed border-slate-200 bg-white text-slate-400 hover:bg-slate-50"
+      : "border-dashed border-teal-300 bg-white text-teal-700 hover:bg-teal-50";
   return (
-    <span
-      className="rounded bg-slate-100 px-1 text-[9px] leading-tight tabular-nums text-slate-600"
-      title={`Machine ${op.machine_no}${op.machine_actual_type ? ` · ${op.machine_actual_type}` : ""}`}
+    <button
+      type="button"
+      onClick={onClick}
+      aria-label={`Station ${label}: assign an IoT device`}
+      title={isHelper ? "No machine needed here — tap to give it a device anyway" : "Scan the machine's QR label or pick the device from the list"}
+      className={`${base} ${tone}`}
     >
-      {op.machine_no}
-    </span>
+      <ScanLine className="h-4 w-4 shrink-0" />
+      {isHelper ? "—" : "Scan"}
+    </button>
   );
 }
 
