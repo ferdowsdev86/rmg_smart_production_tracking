@@ -172,6 +172,23 @@ def _same_operation(op: dict) -> tuple:
             op.get("machine_type") or "", float(op.get("smv") or 0))
 
 
+def bulletin_employee(operations, row_employees: dict):
+    """The employee the bulletin puts on a position: the one written on the
+    first of its rows (``operations[].id``) that has one, else None.
+    ``row_employees`` maps a bulletin row id to its Employee ID."""
+    for o in operations or []:
+        if not isinstance(o, dict):
+            continue
+        try:
+            row_id = int(o.get("id"))
+        except (TypeError, ValueError):
+            continue
+        emp = row_employees.get(row_id)
+        if emp:
+            return emp
+    return None
+
+
 def layout_from_bulletin(
     operations: list[dict],
     *,

@@ -164,6 +164,21 @@ def _employee_names(ids) -> dict:
     }
 
 
+def row_employees(obm_id: int) -> dict:
+    """Bulletin row id → the employee id written on that row (rows without
+    one are left out)."""
+    if not has_employee_column():
+        return {}
+    return {
+        int(r["id"]): str(r["employee_id"]).strip()
+        for r in _rows(
+            "SELECT id, employee_id FROM mbm_ie.operation_breakdown_child "
+            "WHERE obm_id = %s AND employee_id IS NOT NULL AND employee_id <> ''",
+            [obm_id],
+        )
+    }
+
+
 def master(obm_id: int) -> dict | None:
     """The OB master of the active unit (None when it is another unit's)."""
     rows = _rows(_MASTER_SQL.format(unit=_unit_cond("obm.hr_unit_id")), [obm_id])
