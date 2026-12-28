@@ -10,7 +10,7 @@ function Row({ m, good }) {
       <span className="min-w-0 flex-1">
         <span className="block truncate text-[11.5px] font-bold text-slate-800">{m.operator || "Unknown operator"}</span>
         <span className={`block text-[10px] font-semibold ${good ? "text-emerald-700" : "text-rose-700"}`}>
-          M{m.mid} · {m.total} pcs · {m.machineHourTarget ? `${Math.round(m.eff)}% eff` : "—"}{m.defect ? ` · ${m.defect} def` : ""}
+          M{m.mid} · {m.total} pcs · {m.eff != null ? `${Math.round(m.eff)}% eff` : "—"}{m.defect ? ` · ${m.defect} def` : ""}
         </span>
       </span>
       <Spark values={m.spark} width={44} height={14} />

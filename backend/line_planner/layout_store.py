@@ -215,6 +215,56 @@ def list_saved_dates(obm_id: int, line_no: int, floor: int) -> list[str]:
     return [str(r["layout_date"]) for r in rows]
 
 
+def layouts_for_lines(line_keys, on_date) -> list[dict]:
+    """Every saved layout of these ``(floor, line_no)`` keys as it stood on
+    ``on_date``: the newest date-wise snapshot up to that day, else the
+    master. Each row: obm_id, line_no, floor, style_no, updated_at, result.
+    Read-only — returns ``[]`` when the tables do not exist yet."""
+    keys = {(int(f), int(ln)) for f, ln in line_keys}
+    if not keys:
+        return []
+    line_nos = sorted({ln for _, ln in keys})
+    marks = ", ".join(["%s"] * len(line_nos))
+    try:
+        masters = _rows(
+            f"SELECT id, obm_id, line_no, floor, style_no, layout_json, updated_at "
+            f"FROM {MASTER_TABLE} WHERE line_no IN ({marks})",
+            line_nos,
+        )
+        children = _rows(
+            f"SELECT c.master_id, c.layout_json, c.updated_at FROM {CHILD_TABLE} c "
+            f"JOIN (SELECT master_id, MAX(layout_date) AS d FROM {CHILD_TABLE} "
+            f"      WHERE line_no IN ({marks}) AND layout_date <= %s GROUP BY master_id) x "
+            f"  ON x.master_id = c.master_id AND x.d = c.layout_date",
+            [*line_nos, str(on_date)],
+        )
+    except Exception:
+        return []
+    snapshot = {int(c["master_id"]): c for c in children}
+    out = []
+    for m in masters:
+        if (int(m["floor"] or 0), int(m["line_no"] or 0)) not in keys:
+            continue
+        src = snapshot.get(int(m["id"])) or m
+        try:
+            result = json.loads(src.get("layout_json") or "null")
+        except (TypeError, ValueError):
+            result = None
+        if not isinstance(result, dict):
+            continue
+        out.append(
+            {
+                "obm_id": m["obm_id"],
+                "line_no": m["line_no"],
+                "floor": m["floor"],
+                "style_no": m["style_no"],
+                "updated_at": src["updated_at"].isoformat() if src.get("updated_at") else "",
+                "result": result,
+            }
+        )
+    return out
+
+
 def _unpack(row: dict, *, source: str) -> dict:
     try:
         result = json.loads(row.get("layout_json") or "null")

@@ -358,6 +358,26 @@ class FloorOverviewView(APIView):
         # ONE batch query for every barcode's qty instead of a per-barcode
         # ERP lookup (which timed out once a day had a few hundred scans).
         cache.update(bulk_qty_for_barcodes([f9 for _, _, _, f9 in logs]))
+        # style of every scanned bundle (local mirror — no ERP round trip) so
+        # each machine's pieces can be valued with that style's line layout
+        barcode_style: dict[str, str] = {}
+        if all_machines:
+            try:
+                with connections["default"].cursor() as cursor:
+                    cursor.execute(
+                        f"SELECT bundle_id, style FROM machin_production_count "
+                        f"WHERE date = %s AND machin_id IN ({mmarks})",
+                        [on_date, *all_machines],
+                    )
+                    for bid, stl in cursor.fetchall():
+                        if stl:
+                            barcode_style[str(bid).strip()] = str(stl).strip()
+            except Exception:
+                pass
+        machine_style_hour: dict[int, dict[str, dict[int, int]]] = defaultdict(
+            lambda: defaultdict(lambda: defaultdict(int))
+        )
+        machine_last_style: dict[int, str] = {}
         for mid, logged_at, flag3, flag9 in logs:
             last_flag3[int(mid)] = int(flag3 or 0)
             key = (flag9 or "").strip() if isinstance(flag9, str) else str(flag9 or "")
@@ -367,6 +387,10 @@ class FloorOverviewView(APIView):
                 pieces = production_qty_for_flag9(flag9, cache=cache)
                 hour_actual[hour] += pieces
                 machine_hour[int(mid)][hour] += pieces
+                style = barcode_style.get(key, "")
+                machine_style_hour[int(mid)][style][hour] += pieces
+                if style:
+                    machine_last_style[int(mid)] = style
 
         # --- QC numbers from day_qc_diffect (matches the Quality report) -----
         # output  = SUM(pass_qty)                       (per-save, unit/date wise)
@@ -758,6 +782,58 @@ class FloorOverviewView(APIView):
         except Exception:
             pass
 
+        # --- machine-wise actual efficiency from the saved line layouts --------
+        # earned minutes (pieces × the SMV of the process the layout puts on
+        # the machine, per style) ÷ worked minutes (punch; clock when none)
+        machine_eff: dict[str, dict] = {}
+        machine_eff_summary: dict = {}
+        try:
+            from mbm_automation import machine_efficiency as _me
+
+            line_of_machine: dict[int, tuple[int, int]] = {}
+            for r in layout:
+                key = (r["floor"], r["line_no"])
+                if key in machines_by_line:
+                    line_of_machine.setdefault(int(r["machin_no"]), key)
+            line_last_style: dict[tuple[int, int], str] = {}
+            for mid, _at, _f3, flag9 in logs:  # logs are in scan order
+                stl = barcode_style.get(str(flag9 or "").strip(), "")
+                if stl and int(mid) in line_of_machine:
+                    line_last_style[line_of_machine[int(mid)]] = stl
+
+            try:
+                _pm, _pt, _persons, punch_hours = staff_punch_summary(on_date)
+            except Exception:
+                punch_hours = {}
+            day_hours = max((float(t.get("hours") or 0) for t in targets.values()), default=0)
+            clock_min = _me.clock_minutes(
+                _sewing_now_wall(timezone.now()),
+                on_date,
+                start_hour=start_hour,
+                day_minutes=int((day_hours or 10) * 60),
+                break_minutes=STAFF_BREAK_SECONDS // 60,
+                break_from_hour=BREAK_COUNTS_FROM_HOUR,
+            )
+            worked_min: dict[int, tuple[float, str]] = {}
+            for m in line_of_machine:
+                punch = punch_hours.get(str(m))
+                if punch and punch.get("actual_seconds", 0) > 0:
+                    worked_min[m] = (punch["actual_seconds"] / 60, "punch")
+                else:
+                    worked_min[m] = (clock_min, "clock")
+
+            machine_eff = _me.compute(
+                machines=line_of_machine,
+                pieces=machine_style_hour,
+                index=_me.build_index(_me.load_layout_rows(machines_by_line.keys(), on_date)),
+                worked=worked_min,
+                last_style=machine_last_style,
+                line_last_style=line_last_style,
+            )
+            machine_eff_summary = _me.summarise(machine_eff)
+        except Exception:
+            pass
+
         # --- per-machine hourly output matrix ---------------------------------
         machine_hours = [
             {
@@ -779,6 +855,8 @@ class FloorOverviewView(APIView):
                 "hourly": hourly,
                 "machines": machine_rank,
                 "machine_hours": machine_hours,
+                "machine_eff": machine_eff,
+                "machine_eff_summary": machine_eff_summary,
                 "performers": performers,
                 "efficiency": efficiency,
                 "npt": {
