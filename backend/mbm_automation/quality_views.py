@@ -207,6 +207,64 @@ def _attach_scanners(part_list: list[dict], style_no) -> None:
         logger.exception("quality bundle: could not resolve who scanned the parts")
 
 
+def _attach_marked(part_list: list[dict]) -> None:
+    """Add ``marked_defects`` to every operator of every part: the defect pcs
+    QC has already put against that person on that part. Never raises."""
+    try:
+        from mbm_automation import qc_defect_operator as qdo
+
+        barcodes = [str(p["barcode"]) for p in part_list if p.get("operators")]
+        if not barcodes or not qdo.ready():
+            return
+        marks = ", ".join(["%s"] * len(barcodes))
+        with connections["default"].cursor() as cursor:
+            cursor.execute(
+                "SELECT qrcode, machin_id, operator_id, COALESCE(SUM(diffect_qty), 0) "
+                f"FROM hour_quality_diffect WHERE qrcode IN ({marks}) "
+                "AND operator_id IS NOT NULL GROUP BY qrcode, machin_id, operator_id",
+                barcodes,
+            )
+            done = {(str(r[0]), int(r[1] or 0), str(r[2])): int(r[3] or 0) for r in cursor.fetchall()}
+        for part in part_list:
+            for o in part.get("operators") or []:
+                key = (str(part["barcode"]), int(o.get("machin_id") or 0), str(o.get("operator_id") or ""))
+                o["marked_defects"] = done.get(key, 0)
+    except Exception:
+        logger.exception("quality bundle: could not read the defects marked per operator")
+
+
+def _defect_operators(defects: list, style_no) -> dict[str, dict]:
+    """Part barcode → the operator QC tapped for that part's defects, checked
+    against the people who really scanned the part (machine + card), with the
+    station and process of the line layout. Empty when nobody was tapped or
+    the defect rows cannot hold the operator yet. Never raises."""
+    try:
+        from mbm_automation import qc_defect_operator as qdo
+        from mbm_automation.models import LineLayout
+
+        asked = qdo.wanted(defects)
+        if not asked or not qdo.ready():
+            return {}
+        rows = _count_rows_many(sorted(asked))
+        if _outside_unit(r.get("line") for lst in rows.values() for r in lst):
+            return {}
+        part_list = [_part_summary(b, "", 0, rows=rows.get(b, [])) for b in asked]
+        _attach_scanners(part_list, style_no)
+        picked = qdo.match(asked, {str(p["barcode"]): p["operators"] for p in part_list})
+        if picked:
+            codes = dict(
+                LineLayout.objects.filter(
+                    machin_no__in={w["machin_id"] for w in picked.values()}
+                ).values_list("machin_no", "machin_name")
+            )
+            for who in picked.values():
+                who["machin_code"] = (codes.get(who["machin_id"]) or "")[:50] or None
+        return picked
+    except Exception:
+        logger.exception("quality check: could not resolve the tapped operators")
+        return {}
+
+
 def _prev_pass_many(barcodes: list[str]) -> dict[str, int]:
     """Cumulative QC pass already saved TODAY for each PART barcode
     (day_qc_diffect.bundle_id). Rows written by one save share
@@ -331,6 +389,7 @@ class QualityBundleView(APIView):
             summary["total_pass"] = bundle_pass
             part_list.append(summary)
         _attach_scanners(part_list, bundle.get("stl_no"))
+        _attach_marked(part_list)
 
         # Today's QC history for the whole bundle (so defects stay visible
         # after a repair brings the live counter back to 0): found/repaired/
@@ -585,6 +644,13 @@ class QualityCheckView(APIView):
         defect_to_pass = max(0, current_defect - new_defect)
         reject_to_pass = max(0, current_reject - new_reject)
         defects_in = request.data.get("defects") or []
+        if not isinstance(defects_in, list):
+            defects_in = []
+        # the person QC tapped on a part → kept with that part's defect rows
+        from mbm_automation import qc_defect_operator as qdo
+
+        asked_operators = qdo.wanted(defects_in)
+        operators = _defect_operators(defects_in, bundle.get("stl_no")) if asked_operators else {}
         qc_saved = _save_day_qc_diffect(
             barcode=barcode,
             bundle=bundle,
@@ -592,7 +658,8 @@ class QualityCheckView(APIView):
             qty=qty,
             total_defect=new_defect,
             total_reject=new_reject,
-            defects=defects_in if isinstance(defects_in, list) else [],
+            defects=defects_in,
+            operators=operators,
             prev_defect=current_defect,
             prev_reject=current_reject,
             pass_qty=pass_to_save,
@@ -627,6 +694,22 @@ class QualityCheckView(APIView):
                 "total_pass": total_pass + pass_to_save,
                 "diffect_to_pass": defect_to_pass,
                 "reject_to_pass": reject_to_pass,
+                # parts whose defects were saved against the tapped operator
+                "operator_marked": len(operators) if qc_saved else 0,
+                **(
+                    {
+                        "operator_warning": (
+                            "The defect was saved, but not against the selected operator"
+                            + (
+                                " — run: python manage.py add_qc_defect_operator_columns"
+                                if not qdo.ready()
+                                else " — that person did not scan this part."
+                            )
+                        )
+                    }
+                    if len(asked_operators) > len(operators)
+                    else {}
+                ),
             }
         )
 
@@ -655,6 +738,7 @@ def _save_day_qc_diffect(
     total_defect: int,
     total_reject: int,
     defects: list[dict],
+    operators: dict[str, dict] | None = None,
     prev_defect: int = 0,
     prev_reject: int = 0,
     pass_qty: int | None = None,
@@ -663,7 +747,12 @@ def _save_day_qc_diffect(
     qc_check: int | None = None,
 ) -> bool:
     """One day_qc_diffect row per selected defect type (or a single summary
-    row when no type was selected). Best effort — never blocks the QC save."""
+    row when no type was selected). Best effort — never blocks the QC save.
+
+    ``operators`` — part barcode → the operator QC tapped for that part (see
+    ``_defect_operators``): stored with the part's defect-type rows. When the
+    whole save is against one person, they are the save's own machine /
+    operator as well."""
     try:
         from zoneinfo import ZoneInfo
 
@@ -728,6 +817,16 @@ def _save_day_qc_diffect(
                 qr = str(d.get("barcode") or barcode)[:100]
                 if sl in names and dqty > 0:
                     entries.append((sl, names[sl][0], names[sl][1], dqty, qr))
+        # QC pointed at who made the defect: when the whole save is against
+        # ONE person, they replace the guess on the save's own row too.
+        from mbm_automation import qc_defect_operator as qdo
+
+        operators = operators or {}
+        chosen = qdo.day_owner([e[4] for e in entries], operators)
+        if chosen:
+            machin_id = chosen["machin_id"]
+            machin_code = chosen.get("machin_code") or ""
+            operator_id = chosen["operator_id"]
         # New DEFECTIVE GARMENTS this save = the manual counter's delta —
         # the user sets it with +/- and it saves AS ENTERED. Selected defect
         # types are the name-wise breakdown only (one garment can carry
@@ -804,6 +903,7 @@ def _save_day_qc_diffect(
                 (sl, code, name, dqty, 0, 0, 0, qr)
                 for (sl, code, name, dqty, qr) in entries
             ]
+            who_ready = bool(operators) and qdo.ready()
             if not entries or defect_to_pass or reject_delta or reject_to_pass:
                 ledger.append(
                     (None, None, None, typeless_new,
@@ -812,6 +912,20 @@ def _save_day_qc_diffect(
                 )
             for sl, code, name, dq, dp, rq, rp, qr in ledger:
                 try:
+                    who = operators.get(qr) if who_ready and sl is not None else None
+                    if who:
+                        cursor.execute(
+                            "INSERT INTO hour_quality_diffect "
+                            "(day_qc_diffect_id, qrcode, diffect_sl, diffect_code, diffect_name, "
+                            "diffect_qty, diffect_pass, reject_qty, reject_pass, created_at, "
+                            "operator_id, machin_id, machin_code, station_no, process_name) "
+                            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                            [dqd_id, qr, sl, code, name, dq, dp, rq, rp,
+                             now.strftime("%Y-%m-%d %H:%M:%S"),
+                             who["operator_id"], who["machin_id"], who.get("machin_code"),
+                             who.get("station_no"), who.get("process_name")],
+                        )
+                        continue
                     cursor.execute(
                         "INSERT INTO hour_quality_diffect "
                         "(day_qc_diffect_id, qrcode, diffect_sl, diffect_code, diffect_name, "

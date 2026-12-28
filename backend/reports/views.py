@@ -214,17 +214,23 @@ class QualityReportView(APIView):
             where = "date = %s AND floor = %s AND line = %s"
         params = [d, floor, line]
 
+        # who made the defect: the operator QC tapped on Quality Check when
+        # there is one, else the save's own machine / logged-in operator
+        from mbm_automation import qc_defect_operator as qdo
+
+        who = qdo.exprs(qdo.ready())
+
         with connections["default"].cursor() as cursor:
             # defect x hour matrix — defect-name-wise rows live in
             # hour_quality_diffect (linked 1:n to the per-save day_qc_diffect row)
             cursor.execute(
                 "SELECT HOUR(h.created_at), h.diffect_sl, h.diffect_code, h.diffect_name, "
-                "COALESCE(SUM(h.diffect_qty), 0), d.machin_id, d.machin_code, d.operator_id "
+                f"COALESCE(SUM(h.diffect_qty), 0), {who['machin_id']}, {who['machin_code']}, "
+                f"{who['operator_id']}, {who['marked']}, {who['station_no']}, {who['process_name']} "
                 "FROM hour_quality_diffect h "
                 "JOIN day_qc_diffect d ON d.id = h.day_qc_diffect_id "
                 f"WHERE {where.replace('date =', 'd.date =').replace('floor =', 'd.floor =').replace('line =', 'd.line =')} "
-                "GROUP BY HOUR(h.created_at), h.diffect_sl, h.diffect_code, h.diffect_name, "
-                "d.machin_id, d.machin_code, d.operator_id",
+                "GROUP BY 1, h.diffect_sl, h.diffect_code, h.diffect_name, 6, 7, 8, 9, 10, 11",
                 params,
             )
             matrix_raw = cursor.fetchall()
@@ -262,13 +268,18 @@ class QualityReportView(APIView):
                 hours.append(h)
 
         by_defect: dict = {}
-        for h, sl, code, name, qty, mid, mcode, opid in matrix_raw:
+        for h, sl, code, name, qty, mid, mcode, opid, marked, st_no, process in matrix_raw:
             key = (sl if sl is not None else 0, code or "", name or "Unspecified", mid or 0, opid or "")
             row = by_defect.setdefault(
                 key, {"sl": sl, "defect_code": code, "defect_name": name or "Unspecified",
                       "machin_id": mid, "machin_code": mcode or "", "operator_id": opid or "",
+                      "marked": False, "station_no": None, "process_name": None,
                       "by_hour": {}, "total": 0}
             )
+            if int(marked or 0):
+                row["marked"] = True       # QC pointed at this operator
+            if process and not row["process_name"]:
+                row["process_name"], row["station_no"] = process, st_no
             if int(qty):
                 row["by_hour"][str(int(h))] = row["by_hour"].get(str(int(h)), 0) + int(qty)
                 row["total"] += int(qty)
@@ -290,6 +301,8 @@ class QualityReportView(APIView):
                     continue
                 profile = lookup_hr_profile(rfid)
                 r["operator_name"] = (profile or {}).get("operator_name") or ""
+                r["photo_url"] = (profile or {}).get("operator_photo_url") or None
+                r["designation"] = (profile or {}).get("operator_designation") or None
                 id_no = (profile or {}).get("hr_associate_id") or (profile or {}).get("hr_temp_id") or ""
                 if id_no:
                     r["operator_id"] = id_no
@@ -349,6 +362,8 @@ class QualityReportView(APIView):
                 "header": {"buyer": hb[0], "style": hb[1], "unit": hb[2]},
                 "hours": hours,
                 "defect_rows": defect_rows,
+                # the same defects rolled up per person — who made them
+                "operator_rows": qdo.by_operator(defect_rows),
                 "summary": summary,
                 "totals": totals,
             }

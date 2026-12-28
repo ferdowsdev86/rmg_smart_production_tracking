@@ -896,12 +896,17 @@ class FloorOverviewDetailView(APIView):
         kind = (request.query_params.get("kind") or "output").strip().lower()
         on_date = _parse_on_date(request.query_params.get("date"))
 
+        # machine / operator of a defect: the one QC tapped on Quality Check
+        # when there is one, else the save's own
+        from mbm_automation import qc_defect_operator as qdo
+
+        who = qdo.exprs(qdo.ready())
         with connections["default"].cursor() as cursor:
             if kind == "defect":
                 cursor.execute(
                     "SELECT d.part_no, d.bundle_id, h.diffect_code, h.diffect_name, "
-                    "COALESCE(SUM(h.diffect_qty),0), MAX(d.machin_id), MAX(d.machin_code), "
-                    "MAX(d.operator_id), HOUR(MIN(h.created_at)), MAX(d.style) "
+                    f"COALESCE(SUM(h.diffect_qty),0), MAX({who['machin_id']}), MAX({who['machin_code']}), "
+                    f"MAX({who['operator_id']}), HOUR(MIN(h.created_at)), MAX(d.style) "
                     "FROM hour_quality_diffect h "
                     "JOIN day_qc_diffect d ON d.id = h.day_qc_diffect_id "
                     "WHERE d.date = %s AND h.diffect_qty > 0 " + line_in_sql("d.line") + " "
