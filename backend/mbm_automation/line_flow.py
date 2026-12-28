@@ -772,7 +772,9 @@ def _slot_view(slot: dict | None) -> dict | None:
         return None
     ops = slot.get("operations") or []
     return {
-        "slot_no": int(slot.get("slot_no") or 0),
+        # the position number people see: the bulletin's layout id when the
+        # layout was arranged by it
+        "slot_no": int(slot.get("layout_id") or slot.get("slot_no") or 0),
         "station_no": slot.get("station_no"),
         "operator_count": int(slot.get("operator_count") or 1),
         "machine_type": slot.get("machine_type") or "",

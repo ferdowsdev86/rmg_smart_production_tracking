@@ -95,6 +95,7 @@ SELECT obc.id,
        obc.tgt_per_hr,
        obc.op,
        obc.hp,
+       obc.layout_id,
        obc.remarks,
        opl.name AS part_name,
        ol.operation_name,
@@ -141,6 +142,8 @@ def ob_operations(obm_id: int) -> list[dict]:
                 "smv": float(r.get("smv") or 0),
                 "section": (r.get("part_name") or "").strip(),
                 "attachment": attachment,
+                # the position the bulletin gives this row on the line (or None)
+                "layout_id": int(r["layout_id"]) if r.get("layout_id") else None,
             }
         )
     return out

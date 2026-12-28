@@ -40,6 +40,7 @@ export default function SewingLinePlanner() {
     efficiency: "",
     working_hours: "",
     shape: "straight",
+    arrange: "bulletin", // by the bulletin's Layout ID when it has them, else auto balance
   });
   const [result, setResult] = useState(null);
   const [editSlot, setEditSlot] = useState(null); // slot_no being edited
@@ -65,6 +66,7 @@ export default function SewingLinePlanner() {
           efficiency: form.efficiency ? Number(form.efficiency) / 100 : undefined,
           working_hours: form.working_hours ? Number(form.working_hours) : undefined,
           shape: form.shape,
+          arrange: form.arrange,
           assign,
         })
         .then((r) => r.data),
@@ -127,6 +129,7 @@ export default function SewingLinePlanner() {
         efficiency: inp.efficiency != null ? Math.round(inp.efficiency * 100) : f.efficiency,
         working_hours: inp.working_hours ?? f.working_hours,
         shape: inp.shape || f.shape,
+        arrange: inp.arrange || f.arrange,
       }));
       toast.success(`Loaded ${d.source}${d.layout_date ? ` · ${d.layout_date}` : ""}`);
     },
@@ -273,6 +276,12 @@ export default function SewingLinePlanner() {
               {SHAPES.map((s) => <option key={s.v} value={s.v}>{s.label}</option>)}
             </select>
           </Field>
+          <Field label="Arrange by" className="w-56">
+            <select value={form.arrange} onChange={update("arrange")} className={inputCls} title="Bulletin layout ID: every operation row sits at the position its Layout ID names. Auto balance: the planner groups and orders the operations itself.">
+              <option value="bulletin">Bulletin layout ID</option>
+              <option value="auto">Auto balance</option>
+            </select>
+          </Field>
           <div className="ml-auto flex flex-wrap gap-2">
             {styleId ? (
               <Link to={`/operation-bulletin?edit=${styleId}`} className={btnSecondary} title="Open this style's operation bulletin">
@@ -311,8 +320,10 @@ export default function SewingLinePlanner() {
               tone={assignedCount >= result.manpower_used ? "text-emerald-700" : "text-slate-800"}
             />
             <Metric label="Line balance %" value={`${result.balance_pct}%`} tone={result.balance_pct >= 75 ? "text-emerald-700" : result.balance_pct >= 50 ? "text-amber-700" : "text-rose-700"} />
-            <Metric label="Bottleneck" value={`Stn ${result.bottleneck_station}`} tone="text-rose-700" />
+            <Metric label="Bottleneck" value={result.bottleneck_position ? `Pos ${result.bottleneck_position}` : `Stn ${result.bottleneck_station}`} tone="text-rose-700" />
           </div>
+
+          <ArrangeNote result={result} />
 
           {result.assign_summary ? <AssignNote summary={result.assign_summary} /> : null}
 
@@ -467,7 +478,7 @@ function StationRow({ op, color, operator, operatorsLoading, editing, onEdit, li
     <div className={`${ROW_GRID} border-b border-slate-100 px-1 py-1.5 ${rowBg}`}>
       {/* Machine */}
       <div className="flex items-center gap-1.5">
-        <MachineIcon badge={op.slot_no} />
+        <MachineIcon badge={op.layout_id ?? op.slot_no} />
         <div className="flex min-w-0 flex-col items-start gap-0.5">
           <span className="rounded px-1 py-px text-[9px] font-bold uppercase leading-tight text-white" style={{ background: color }}>
             {op.machine_type}
@@ -524,6 +535,31 @@ function MachineIcon({ badge }) {
       <span className="absolute -left-1 -top-1 flex h-4 min-w-4 items-center justify-center rounded bg-teal-500 px-0.5 text-[9px] font-bold leading-none text-white shadow">
         {badge}
       </span>
+    </div>
+  );
+}
+
+// How the positions were arranged: by the bulletin's Layout ID, or balanced
+// automatically (and why, when the bulletin could not be followed).
+function ArrangeNote({ result }) {
+  const ids = result.layout_ids;
+  if (result.arranged_by === "bulletin") {
+    return (
+      <div className="rounded-xl border border-sky-200 bg-sky-50 px-4 py-2 text-sm text-sky-900">
+        <b>Arranged as per the Operation Bulletin&apos;s Layout ID:</b> every operation row sits at the position its Layout ID
+        names ({result.manpower_used} positions). An operation written on several rows is one operation shared by those
+        operators, so its SMV counts once.
+      </div>
+    );
+  }
+  if (!ids || result.inputs?.arrange === "auto") return null;
+  return (
+    <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-2 text-sm text-amber-900">
+      <b>Balanced automatically:</b>{" "}
+      {ids.with_id
+        ? `only ${ids.with_id} of ${ids.total} operations in this bulletin have a Layout ID.`
+        : "this bulletin has no Layout ID on its operations."}{" "}
+      Fill the Layout ID column in the Operation Bulletin to arrange the line by it.
     </div>
   );
 }
