@@ -13,7 +13,7 @@ from rest_framework.decorators import api_view
 from rest_framework.response import Response
 
 from line_planner import erp_bulletin, erp_data, layout_store, machine_types
-from line_planner.balancer import balance_line
+from line_planner.balancer import balance_line, layout_from_bulletin, layout_id_status
 
 
 def _f(v, default=None):
@@ -81,8 +81,11 @@ def erp_generate_view(request):
     """POST /api/line-planner/erp/generate/
 
     Body: {obm_id, line_no?, floor?, manpower?, target_per_hour?, efficiency?,
-    working_hours?, shape?, assign?}. Balances the live OB; when assign=true,
-    also assigns machines from line_layout ("Generate and assign").
+    working_hours?, shape?, arrange?, assign?}. When every operation of the
+    bulletin has a Layout ID the line is arranged by it (each row at its own
+    position); ``arrange="auto"``, or a bulletin without layout ids, balances
+    the operations instead. When assign=true, also assigns machines from
+    line_layout ("Generate and assign").
     """
     d = request.data or {}
     obm_id = _i(d.get("obm_id"))
@@ -110,27 +113,39 @@ def erp_generate_view(request):
     working_hours = _f(d.get("working_hours"), _f(style.get("planed_working_hour"), 8.0))
     shape = (d.get("shape") or "straight").strip()
 
+    arrange = "auto" if (d.get("arrange") or "").strip() == "auto" else "bulletin"
+    layout_ids = layout_id_status(operations)
     try:
-        result = balance_line(
-            operations,
-            manpower=manpower,
-            target_per_hour=target,
-            efficiency=efficiency,
-            working_hours=working_hours,
-            shape=shape,
-        )
+        if arrange == "bulletin" and layout_ids["complete"]:
+            result = layout_from_bulletin(
+                operations,
+                target_per_hour=target,
+                efficiency=efficiency,
+                working_hours=working_hours,
+            )
+        else:
+            result = balance_line(
+                operations,
+                manpower=manpower,
+                target_per_hour=target,
+                efficiency=efficiency,
+                working_hours=working_hours,
+                shape=shape,
+            )
+            result["arranged_by"] = "auto"
     except ValueError as e:
         return Response({"detail": str(e)}, status=400)
+    result["layout_ids"] = layout_ids
 
     result["style"] = style
     result["line"] = {"line_no": line_no, "floor": floor}
     result["inputs"] = {
         "obm_id": obm_id, "line_no": line_no, "floor": floor, "manpower": manpower,
         "target_per_hour": target, "efficiency": efficiency,
-        "working_hours": working_hours, "shape": shape,
+        "working_hours": working_hours, "shape": shape, "arrange": arrange,
     }
     # one card per operator (= manpower), so every operator can be assigned a machine
-    operators = erp_data.operator_slots(result["stations"])
+    operators = result.get("operators") or erp_data.operator_slots(result["stations"])
     result["transfers"] = []
     if d.get("assign"):
         assigned = erp_data.assign_machines(line_no, operators, floor)

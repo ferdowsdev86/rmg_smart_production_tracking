@@ -84,3 +84,74 @@ def test_requires_manpower_or_target():
 def test_zero_smv_raises():
     with pytest.raises(ValueError):
         balance_line([{"seq": 1, "operation_name": "x", "machine_type": "SNLS", "smv": 0}], manpower=4)
+
+
+# ---------------------------------------------------------------- bulletin layout
+
+from line_planner.balancer import layout_from_bulletin, layout_id_status
+
+
+def _bulletin():
+    # one row per operator: "Pocket join" needs two operators (rows 2 and 5)
+    def op(seq, name, oid, mc, smv, lay):
+        return {"seq": seq, "id": seq, "operation_id": oid, "operation_name": name, "part_name": "FRONT",
+                "machine_type": mc, "smv": smv, "layout_id": lay}
+    return [
+        op(1, "Rise join", 10, "5TOL", 0.45, 1),
+        op(2, "Pocket join", 11, "S/N", 0.90, 2),
+        op(3, "Bag close", 12, "4TOL", 0.55, 4),
+        op(4, "Mark", 13, "HELPER", 0.50, 5),
+        op(5, "Pocket join", 11, "S/N", 0.90, 3),
+    ]
+
+
+def test_layout_id_status():
+    ops = _bulletin()
+    assert layout_id_status(ops) == {"total": 5, "with_id": 5, "complete": True}
+    ops[0]["layout_id"] = None
+    assert layout_id_status(ops) == {"total": 5, "with_id": 4, "complete": False}
+    assert layout_id_status([])["complete"] is False
+    with pytest.raises(ValueError):
+        layout_from_bulletin(ops)
+
+
+def test_bulletin_layout_puts_each_row_at_its_layout_id():
+    r = layout_from_bulletin(_bulletin(), efficiency=0.8, working_hours=10)
+    slots = r["operators"]
+    assert [s["layout_id"] for s in slots] == [1, 2, 3, 4, 5]
+    assert [s["slot_no"] for s in slots] == [1, 2, 3, 4, 5]
+    assert [s["operations"][0]["operation_name"] for s in slots] == [
+        "Rise join", "Pocket join", "Pocket join", "Bag close", "Mark"]
+    assert r["arranged_by"] == "bulletin" and r["manpower_used"] == 5
+    assert r["machine_requirement"] == {"5TOL": 1, "S/N": 2, "4TOL": 1, "HELPER": 1}
+
+
+def test_bulletin_layout_counts_a_shared_operation_once():
+    r = layout_from_bulletin(_bulletin(), efficiency=0.8, working_hours=10)
+    # 0.45 + 0.90 + 0.55 + 0.50 — the second "Pocket join" row is a second operator
+    assert r["total_smv"] == pytest.approx(2.40)
+    assert r["target_per_hour"] == pytest.approx(5 * 60 * 0.8 / 2.40)
+    two, three = r["operators"][1], r["operators"][2]
+    assert two["station_no"] == three["station_no"]
+    assert (two["sub_index"], three["sub_index"]) == (1, 2)
+    assert two["operator_count"] == three["operator_count"] == 2
+    assert two["smv_total"] == pytest.approx(0.90) and two["smv_load"] == pytest.approx(0.45)
+    # the heaviest single position is "Bag close" at layout id 4
+    assert r["bottleneck_position"] == 4
+    assert [s["is_bottleneck"] for s in r["operators"]] == [False, False, False, True, False]
+    assert r["station_count"] == 4
+    assert next(s for s in r["stations"] if s["operator_count"] == 2)["layout_ids"] == [2, 3]
+
+
+def test_bulletin_layout_rows_and_gaps():
+    ops = _bulletin()
+    ops[3]["layout_id"] = 9            # ids need not be continuous
+    ops[2]["layout_id"] = 9            # two rows on one id = one position, two operations
+    r = layout_from_bulletin(ops, target_per_hour=100)
+    slots = r["operators"]
+    assert [s["layout_id"] for s in slots] == [1, 2, 3, 9]
+    assert [o["operation_name"] for o in slots[3]["operations"]] == ["Bag close", "Mark"]
+    assert slots[3]["smv_load"] == pytest.approx(1.05) and r["bottleneck_position"] == 9
+    assert [s["row"] for s in slots] == ["A", "A", "B", "B"]
+    assert slots[0]["side"] == "input" and slots[-1]["side"] == "output"
+    assert r["target_per_hour"] == 100 and r["manpower_used"] == 4
