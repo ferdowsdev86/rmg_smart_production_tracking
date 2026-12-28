@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { Link } from "react-router-dom";
-import { ArrowDown, ArrowUp, ChevronRight, Search, X } from "lucide-react";
+import { ArrowDown, ArrowUp, ChevronRight, ClipboardCheck, Fingerprint, Search, X } from "lucide-react";
 
 import { resolveHrPhotoUrl } from "../../lib/hrPhoto";
 import { DASH } from "./config";
@@ -142,14 +142,65 @@ function SkillBadge({ skill }) {
   );
 }
 
-const ROLE = {
-  assigned: ["Assigned", "bg-indigo-100 text-indigo-900 ring-indigo-300", "Assigned to this process in the Operation Bulletin"],
+/* The two kinds of people on a station, kept apart under their own heading:
+   who the Operation Bulletin ASSIGNS to the process, and who PUNCHED into the
+   machine that day. One person who is both is shown once. */
+const GROUP = {
+  assigned: {
+    label: "Assigned",
+    sub: "bulletin",
+    tone: "text-indigo-700",
+    rail: "border-indigo-300",
+    tip: "The person the Operation Bulletin assigns to this process",
+  },
+  punched: {
+    label: "Machine punch",
+    tone: "text-emerald-700",
+    rail: "border-emerald-300",
+    tip: "Everyone who punched into this machine that day",
+  },
+  both: {
+    label: "Assigned",
+    sub: "punched in here",
+    tone: "text-indigo-700",
+    rail: "border-indigo-300",
+    tip: "The person the Operation Bulletin assigns to this process punched into this machine",
+  },
 };
+const GROUP_ICONS = { assigned: [ClipboardCheck], punched: [Fingerprint], both: [ClipboardCheck, Fingerprint] };
+
+/** The icon(s) of a group: clipboard = assigned in the bulletin, fingerprint =
+    punched into the machine. */
+function GroupIcons({ kind, className = "h-3 w-3" }) {
+  return GROUP_ICONS[kind].map((Icon, i) => (
+    <Icon key={i} className={`${className} shrink-0 ${Icon === Fingerprint ? "text-emerald-600" : "text-indigo-600"}`} aria-hidden="true" />
+  ));
+}
+
+/** A headed group of people. In the dense table the heading is dropped and
+    each person carries the group's icon instead. */
+function PeopleGroup({ kind, count = 0, extra = null, compact = false, children }) {
+  const g = GROUP[kind];
+  return (
+    <div className={`border-l-2 pl-1.5 ${g.rail} [&+&]:mt-1`} data-group={kind}>
+      {compact ? null : (
+        <div className={`flex items-center gap-1 whitespace-nowrap text-[9px] font-bold uppercase leading-[14px] tracking-wide ${g.tone}`} title={g.tip}>
+          <GroupIcons kind={kind} />
+          <span>{g.label}</span>
+          {g.sub ? <span className="font-semibold normal-case tracking-normal opacity-70">· {g.sub}</span> : null}
+          {count > 1 ? <span className="rounded-full bg-emerald-100 px-1 text-[8px] leading-[11px] text-emerald-800">{count}</span> : null}
+          {extra}
+        </div>
+      )}
+      {children}
+    </div>
+  );
+}
+
 /* someone who punched into the machine: are they on it right now? */
 const STATE = {
   active: ["Active", "bg-emerald-100 text-emerald-900 ring-emerald-300", "Punched in — working on this machine now"],
   left: ["Left", "bg-slate-200 text-slate-700 ring-slate-300", "Signed out of this machine"],
-  worked: ["Worked", "bg-amber-100 text-amber-900 ring-amber-300", "Punched into this machine that day"],
 };
 
 const hourLabel = (h) => `${String(h).padStart(2, "0")}–${String(Number(h) + 1).padStart(2, "0")}`;
@@ -158,19 +209,20 @@ const pcsHistory = (byHour) =>
     .map(([h, v]) => `${hourLabel(h)}: ${v}`)
     .join(" · ");
 
-/** One person, two short lines: role / state, name, skill, own pieces ·
-    card no., in → out time and worked time. */
-function PersonLine({ role, state, p, note, compact = false }) {
-  const base = state ? STATE[state] : ROLE.assigned;
-  const label = state && role === "both" ? `Assigned · ${base[0].toLowerCase()}` : base[0];
-  const tip = state && role === "both" ? `Assigned to this process in the bulletin · ${base[2].toLowerCase()}` : base[2];
+/** One person, two short lines: (state,) name, skill, own pieces · card no.,
+    in → out time and worked time. ``kind`` is the group the person stands in;
+    the dense table has no group headings, so there the line starts with the
+    group's icon. */
+function PersonLine({ kind, state, p, note, compact = false }) {
+  const st = STATE[state];
   const out = p.out_time && p.out_time !== "—" ? p.out_time : null;
   return (
     <div className={`flex items-center gap-1.5 py-[1px] ${state === "left" ? "opacity-75" : ""}`}>
       <Avatar url={p.photo_url} name={p.name} size={compact ? 18 : 24} dot={state === "active" ? "active" : state === "left" ? "left" : null} />
       <div className="min-w-0 flex-1 text-[9.5px] leading-tight">
         <div className="flex items-center gap-1 whitespace-nowrap">
-          <span className={`shrink-0 rounded px-1 text-[8px] font-bold uppercase tracking-wide ring-1 ${base[1]}`} title={tip}>{label}</span>
+          {compact ? <span className="flex items-center gap-px" title={GROUP[kind].tip}><GroupIcons kind={kind} /></span> : null}
+          {st ? <span className={`shrink-0 rounded px-1 text-[8px] font-bold uppercase tracking-wide ring-1 ${st[1]}`} title={st[2]}>{st[0]}</span> : null}
           <span className="min-w-0 flex-1 truncate text-[10.5px] font-bold text-slate-800" title={`${p.name}${p.designation && p.designation !== "—" ? ` · ${p.designation}` : ""}`}>{p.name}</span>
           <SkillBadge skill={p.skill} />
           {p.pcs != null ? (
@@ -222,76 +274,101 @@ function mergeWorking(staffRows, known, staffLoaded) {
     .sort((x, y) => Number(y.still_in) - Number(x.still_in));
 }
 
-/** The people of one row. ``info`` = a layout station ({assigned, working});
-    ``others`` = people on a machine outside the layout; ``staffRows`` = the
-    live punch rows of the machine. ``live`` = the day shown is today, so a
-    person is either ACTIVE (punched in) or has LEFT (signed out). */
+/** The people of one row, in two headed groups: ASSIGNED (the bulletin's
+    person for the process) and MACHINE PUNCH (everyone who punched into the
+    machine that day). The assigned person who punched in here is shown once,
+    under "Assigned · punched in here".
+    ``info`` = a layout station ({assigned, working}); ``others`` = people on a
+    machine outside the layout; ``staffRows`` = the live punch rows of the
+    machine. ``live`` = the day shown is today, so a person is either ACTIVE
+    (punched in) or has LEFT (signed out). */
 function PeopleCell({ info, others, staffRows = [], staffLoaded = false, live = false, hasMachine = true, compact = false }) {
   const working = mergeWorking(staffRows, info ? info.working : others, staffLoaded);
-  const stateOf = (w) => (live ? (w.still_in ? "active" : "left") : "worked");
+  const stateOf = (w) => (live ? (w.still_in ? "active" : "left") : null);
   const same = info ? working.find((w) => w.is_assigned) : null;
   const rest = working.filter((w) => w !== same);
   const a = info?.assigned;
+  const empty = "text-[9.5px] italic leading-tight text-slate-400";
   return (
     <>
       {same ? (
-        <PersonLine role="both" state={stateOf(same)} p={same} compact={compact} />
-      ) : a ? (
-        <PersonLine
-          role="assigned"
-          p={a}
-          compact={compact}
-          note={
-            !a.present ? (
-              <span className="font-bold text-rose-700">· not punched in today</span>
-            ) : a.at_machines?.length ? (
-              <span className="font-bold text-amber-700">· {live ? "now at" : "was at"} {a.at_machines.map((x) => `M${x}`).join(", ")}</span>
-            ) : null
-          }
-        />
+        <PeopleGroup kind="both" compact={compact}>
+          <PersonLine kind="both" state={stateOf(same)} p={same} compact={compact} />
+        </PeopleGroup>
       ) : info ? (
-        <div className="text-[9.5px] italic leading-tight text-slate-400">No one assigned in the bulletin</div>
+        <PeopleGroup kind="assigned" compact={compact}>
+          {a ? (
+            <PersonLine
+              kind="assigned"
+              p={a}
+              compact={compact}
+              note={
+                !a.present ? (
+                  <span className="font-bold text-rose-700">· not punched in today</span>
+                ) : a.at_machines?.length ? (
+                  <span className="font-bold text-amber-700">· {live ? "now at" : "was at"} {a.at_machines.map((x) => `M${x}`).join(", ")}</span>
+                ) : null
+              }
+            />
+          ) : (
+            <div className={empty}>No one assigned in the bulletin</div>
+          )}
+        </PeopleGroup>
       ) : null}
-      {rest.map((w) => (
-        <PersonLine
-          key={w.uid}
-          role="working"
-          state={stateOf(w)}
-          p={w}
-          compact={compact}
-          note={
-            info ? null : w.assigned_station != null ? (
-              <span className="font-bold text-indigo-700" title={`The bulletin assigns this person to station ${w.assigned_station}: ${w.assigned_process || ""} — the skill shown is for that process`}>· assigned to St {w.assigned_station}</span>
-            ) : others ? (
-              <span className="text-slate-400">· not in the bulletin</span>
-            ) : null
-          }
-        />
-      ))}
-      {!working.length && hasMachine ? (
-        <div className="text-[9.5px] italic leading-tight text-slate-400">{live ? "No one punched into this machine today" : "No punch on this machine that day"}</div>
+      {rest.length || (hasMachine && !same) ? (
+        <PeopleGroup kind="punched" count={rest.length} compact={compact}>
+          {rest.map((w) => (
+            <PersonLine
+              key={w.uid}
+              kind="punched"
+              state={stateOf(w)}
+              p={w}
+              compact={compact}
+              note={
+                info ? null : w.assigned_station != null ? (
+                  <span className="font-bold text-indigo-700" title={`The bulletin assigns this person to station ${w.assigned_station}: ${w.assigned_process || ""} — the skill shown is for that process`}>· assigned to St {w.assigned_station}</span>
+                ) : others ? (
+                  <span className="text-slate-400">· not in the bulletin</span>
+                ) : null
+              }
+            />
+          ))}
+          {rest.length ? null : <div className={empty}>{live ? "No one punched into this machine today" : "No punch on this machine that day"}</div>}
+        </PeopleGroup>
       ) : null}
     </>
   );
 }
 
-/** Phone width: the same people as faces only (names are in the drawer). */
+/** Phone width: the same two groups as faces only, each behind its icon
+    (names are in the drawer). */
 function PeopleAvatars({ info, others, staffRows = [], staffLoaded = false, live = false }) {
   const working = mergeWorking(staffRows, info ? info.working : others, staffLoaded);
-  const a = info?.assigned && !working.some((w) => w.is_assigned) ? info.assigned : null;
-  if (!a && !working.length) return null;
+  const same = info ? working.find((w) => w.is_assigned) : null;
+  const rest = working.filter((w) => w !== same);
+  const lead = same || info?.assigned || null;
+  if (!lead && !rest.length) return null;
+  const dotOf = (w) => (live ? (w.still_in ? "active" : "left") : null);
   return (
-    <div className="flex flex-wrap items-center gap-1.5 py-0.5">
-      {a ? (
-        <span className="rounded-full ring-2 ring-indigo-300" title={`Assigned: ${a.name}`}>
-          <Avatar url={a.photo_url} name={a.name} size={22} />
+    <div className="flex flex-wrap items-center gap-x-2 gap-y-1 py-0.5">
+      {lead ? (
+        <span className="flex items-center gap-0.5" title={`${GROUP[same ? "both" : "assigned"].tip}: ${lead.name}`}>
+          <GroupIcons kind={same ? "both" : "assigned"} />
+          <span className="rounded-full ring-2 ring-indigo-300">
+            <Avatar url={lead.photo_url} name={lead.name} size={22} dot={same ? dotOf(same) : null} />
+          </span>
         </span>
       ) : null}
-      {working.map((w) => (
-        <span key={w.uid} title={`${w.name}${w.pcs != null ? ` · ${w.pcs} pcs` : ""}`}>
-          <Avatar url={w.photo_url} name={w.name} size={22} dot={live ? (w.still_in ? "active" : "left") : null} />
+      {rest.length ? (
+        <span className="flex items-center gap-1">
+          <GroupIcons kind="punched" />
+          {rest.map((w) => (
+            <span key={w.uid} title={`${w.name}${w.pcs != null ? ` · ${w.pcs} pcs` : ""}`}>
+              <Avatar url={w.photo_url} name={w.name} size={22} dot={dotOf(w)} />
+            </span>
+          ))}
         </span>
-      ))}
+      ) : null}
     </div>
   );
 }
@@ -800,7 +877,7 @@ export default function MachineHeatmap({ D, shift, mach, staff, people, peopleLo
 
       <p className="mt-1.5 text-[10px] leading-snug text-slate-400">
         Listed in the station order of the saved line layout (<span className="font-semibold text-slate-500">St</span> = station), each with its process and SMV; machines that are not in the layout follow below.{" "}
-        <span className="font-semibold text-slate-500">Assigned</span> = the person the Operation Bulletin puts on the process, <span className="font-semibold text-slate-500">Active</span> = punched into the machine now, <span className="font-semibold text-slate-500">Left</span> = signed out (in → out time, worked time and own pieces stay listed; shown once when it is the assigned person); a machine nobody is punched into is <span className="font-semibold text-slate-500">Inactive</span>; the skill badge is from the skill matrix for that process.{" "}
+        <span className="font-semibold text-slate-500"><ClipboardCheck className="inline h-3 w-3 text-indigo-600" /> Assigned</span> = the person the Operation Bulletin puts on the process, <span className="font-semibold text-slate-500"><Fingerprint className="inline h-3 w-3 text-emerald-600" /> Machine punch</span> = everyone who punched into the machine that day: <span className="font-semibold text-slate-500">Active</span> = punched into the machine now, <span className="font-semibold text-slate-500">Left</span> = signed out (in → out time, worked time and own pieces stay listed; shown once when it is the assigned person); a machine nobody is punched into is <span className="font-semibold text-slate-500">Inactive</span>; the skill badge is from the skill matrix for that process.{" "}
         <span className="font-semibold text-slate-500">Target</span> = hour target × hours worked so far; <span className="font-semibold text-slate-500">± Target</span> = total − target (red = behind, green = ahead).{" "}
         <span className="font-semibold text-slate-500">Eff%</span> = pieces × process SMV ÷ worked minutes, with the process, SMV and hour target of each machine taken from the saved line layout of the style it sewed.
         When a line sews more than one style, each style's pieces use that style's own layout. <span className="font-semibold">~</span> = part of the pieces have no layout SMV (estimate) ·
@@ -833,7 +910,7 @@ function MachineDrawer({ drawer, D, onClose, hours, staffRows = [], staffLoaded 
         </div>
         {drawer.info || drawer.others ? (
           <>
-            <div className="mb-1 text-[11px] font-bold uppercase tracking-wide text-slate-500">Assigned / working · skill</div>
+            <div className="mb-1 text-[11px] font-bold uppercase tracking-wide text-slate-500">Assigned · machine punch · skill</div>
             <div className="mb-3 overflow-x-auto rounded-lg bg-slate-50 px-2 py-1">
               <PeopleCell info={drawer.info} others={drawer.others} staffRows={staffRows} staffLoaded={staffLoaded} live={live} />
             </div>
