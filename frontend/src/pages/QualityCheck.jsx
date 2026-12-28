@@ -15,6 +15,7 @@ import toast from "react-hot-toast";
 
 import api from "../lib/api";
 import BarcodeCameraScanner from "../components/BarcodeCameraScanner";
+import { resolveHrPhotoUrl } from "../lib/hrPhoto";
 import { useAuthStore } from "../store/useAuthStore";
 
 function InfoField({ label, value }) {
@@ -82,6 +83,105 @@ function StepperStat({ label, value, tone, onMinus, onPlus, minusDisabled, plusD
  *  Fully CONTROLLED: all edits (defect/reject/checkQty/selected defect types)
  *  live in the parent per part barcode, so switching parts keeps selections
  *  until Save or Cancel. */
+function ScannerPhoto({ url, name }) {
+  const [bad, setBad] = useState(false);
+  const src = bad ? null : resolveHrPhotoUrl(url);
+  if (src) {
+    return (
+      <img
+        src={src}
+        alt=""
+        loading="lazy"
+        onError={() => setBad(true)}
+        className="h-11 w-11 shrink-0 rounded-lg object-cover ring-1 ring-slate-200"
+      />
+    );
+  }
+  return (
+    <span className="grid h-11 w-11 shrink-0 place-items-center rounded-lg bg-slate-200 text-slate-500">
+      {name ? <span className="text-base font-bold">{name.trim().charAt(0)}</span> : <Cpu className="h-5 w-5" />}
+    </span>
+  );
+}
+
+/** The people who scanned one part at the sewing stations: photo, name, ID
+    and the process their machine does (from the saved line layout of the
+    bundle's style), with the machine and the time of the scan. */
+function PartScanners({ part }) {
+  // the first two rows are shown; the rest open on demand so the defect
+  // entry below stays on screen
+  const [all, setAll] = useState(false);
+  const FIRST = 6;
+  // an older server sends only the stations (machine + date)
+  const people =
+    part.operators ??
+    (part.stations || []).map((s) => ({ ...s, process: [], name: null }));
+  if (!people.length) {
+    return part.scanned ? null : (
+      <div className="mb-3 rounded-xl bg-slate-50 px-3 py-2 text-[12px] text-slate-500 ring-1 ring-slate-200">
+        Nobody has scanned this part at a machine yet.
+      </div>
+    );
+  }
+  return (
+    <div className="mb-3">
+      <div className="mb-1.5 flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+        <ScanLine className="h-3.5 w-3.5 text-emerald-600" />
+        Scanned by
+        <span className="rounded-full bg-emerald-50 px-1.5 text-[11px] font-bold text-emerald-700">{people.length}</span>
+        {people.length > FIRST ? (
+          <button
+            type="button"
+            onClick={() => setAll((v) => !v)}
+            className="ml-auto rounded-lg bg-slate-100 px-2.5 py-1 text-[11px] font-semibold normal-case tracking-normal text-slate-700 hover:bg-slate-200"
+          >
+            {all ? "Show less" : `Show all ${people.length}`}
+          </button>
+        ) : null}
+      </div>
+      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
+        {(all ? people : people.slice(0, FIRST)).map((o) => {
+          const process = (o.process || []).join(" + ");
+          return (
+            <div
+              key={`${o.machin_id}-${o.operator_id || "x"}-${o.date}`}
+              className="flex min-w-0 items-start gap-2.5 rounded-xl bg-white p-2 ring-1 ring-slate-200"
+            >
+              <ScannerPhoto url={o.photo_url} name={o.name} />
+              <div className="min-w-0 flex-1 leading-tight">
+                <div className="truncate text-[13px] font-bold text-slate-800" title={o.designation ? `${o.name} · ${o.designation}` : o.name || ""}>
+                  {o.name || "Operator not known"}
+                </div>
+                <div className="truncate text-[11px] text-slate-500">
+                  {o.card_no ? <>ID <span className="font-semibold tabular-nums text-slate-700">{o.card_no}</span></> : "No card punched"}
+                  {o.designation ? <span className="text-slate-400"> · {o.designation}</span> : null}
+                </div>
+                {process ? (
+                  <div className="mt-1 line-clamp-2 text-[12px] font-semibold text-emerald-800" title={`${process}${o.smv ? ` · SMV ${o.smv}` : ""}`}>
+                    {o.station_no != null ? <span className="mr-1 rounded bg-emerald-600 px-1 text-[10px] font-bold text-white">St {o.station_no}</span> : null}
+                    {process}
+                  </div>
+                ) : (
+                  <div className="mt-1 text-[11px] italic text-slate-400" title="This machine is not placed in a saved Line Layout of the bundle's style">
+                    Process not set in the line layout
+                  </div>
+                )}
+                <div className="mt-1 flex flex-wrap items-center gap-x-1 text-[10.5px] text-slate-500">
+                  <Cpu className="h-3 w-3" />
+                  <span className="font-semibold tabular-nums text-slate-600">M{o.machin_id}</span>
+                  <span>· line {o.line}</span>
+                  <span>· {o.date || "—"}{o.time ? ` ${o.time}` : ""}</span>
+                  {o.scans > 1 ? <span>· {o.scans} scans</span> : null}
+                </div>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
 function PartDetail({
   part,
   totalPass,
@@ -164,22 +264,10 @@ function PartDetail({
             Checked
           </span>
         ) : null}
-        {/* Machine(s) where THIS part was scanned */}
-        <span className="ml-auto flex flex-wrap items-center gap-1.5">
-          {(part.stations || []).map((s) => (
-            <span
-              key={`${s.machin_id}-${s.date}`}
-              className="inline-flex items-center gap-1.5 rounded-full bg-slate-800 px-2.5 py-1 text-[11px] font-semibold text-white"
-            >
-              <Cpu className="h-3 w-3" />
-              Machine {s.machin_id}
-              <span className="font-normal text-slate-300">
-                · floor {s.floor} · line {s.line} · {s.date || "—"}
-              </span>
-            </span>
-          ))}
-        </span>
       </div>
+
+      {/* Who scanned THIS part at the stations: photo, ID and process */}
+      <PartScanners key={part.barcode} part={part} />
 
       {fullyPassed ? (
         <div className="mb-2 flex items-center gap-2 rounded-xl bg-rose-50 px-3 py-2 text-[13px] font-bold text-rose-700 ring-1 ring-rose-200">
