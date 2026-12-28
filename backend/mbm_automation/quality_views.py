@@ -126,6 +126,87 @@ def _part_summary(
     }
 
 
+def _attach_scanners(part_list: list[dict], style_no) -> None:
+    """Add ``operators`` to every part: who scanned it at the stations — name,
+    card no. and photo from HR, the machine and time of the scan, and the
+    process the saved line layout of the bundle's style gives that machine.
+
+    The part's stations (machine + date, from the production count) narrow the
+    sewing-log read to its indexed machine + time range. Never raises: on any
+    failure the parts keep their plain ``stations``.
+    """
+    for part in part_list:
+        part["operators"] = []
+    try:
+        from datetime import datetime, time, timedelta
+
+        from mbm_automation import machine_efficiency as me
+        from mbm_automation import part_scanners
+        from mbm_automation.hr_lookup import lookup_hr_profile
+        from mbm_automation.models import SewingLog
+        from mbm_automation.sewing_analysis import _aware, _sewing_wall_datetime
+
+        machines, days = set(), set()
+        for part in part_list:
+            for st in part.get("stations") or []:
+                machines.add(int(st["machin_id"]))
+                if st.get("date"):
+                    days.add(datetime.fromisoformat(st["date"]).date())
+        if not machines:
+            return
+
+        scans: dict[str, list[tuple]] = {}
+        qs = SewingLog.objects.filter(
+            machin_id__in=sorted(machines),
+            flag9__in=[p["barcode"] for p in part_list],
+        )
+        if days:  # a day either side: the log is in UTC, the count date is the factory's
+            qs = qs.filter(
+                logged_at__gte=_aware(datetime.combine(min(days) - timedelta(days=1), time.min)),
+                logged_at__lt=_aware(datetime.combine(max(days) + timedelta(days=2), time.min)),
+            )
+        for mid, uid, logged_at, flag9 in qs.values_list("machin_id", "machin_user", "logged_at", "flag9"):
+            scans.setdefault(str(flag9), []).append((mid, uid, logged_at))
+
+        wanted = me.style_key(style_no)
+        indexes: dict[tuple, dict] = {}
+
+        def process_for(mid, floor, line, day):
+            try:
+                line_key = (int(floor or 0), int(line or 0))
+            except (TypeError, ValueError):
+                return None
+            if not wanted or not line_key[1] or not day:
+                return None
+            ck = (line_key, str(day))
+            if ck not in indexes:
+                indexes[ck] = me.build_index(me.load_layout_rows([line_key], day))
+            entry = indexes[ck].get((*line_key, wanted))
+            slot = (entry or {}).get("machines", {}).get(int(mid))
+            if not slot:
+                return None
+            return {
+                "station_no": slot.get("station_no"),
+                "names": [o["name"] for o in slot.get("operations") or [] if o.get("name")],
+                "smv": slot.get("smv"),
+            }
+
+        for part in part_list:
+            stations = [
+                {**st, "date": datetime.fromisoformat(st["date"]).date() if st.get("date") else None}
+                for st in part.get("stations") or []
+            ]
+            part["operators"] = part_scanners.build(
+                stations,
+                scans.get(str(part["barcode"]), []),
+                hr_for_uid=lookup_hr_profile,
+                process_for=process_for,
+                wall=_sewing_wall_datetime,
+            )
+    except Exception:
+        logger.exception("quality bundle: could not resolve who scanned the parts")
+
+
 def _prev_pass_many(barcodes: list[str]) -> dict[str, int]:
     """Cumulative QC pass already saved TODAY for each PART barcode
     (day_qc_diffect.bundle_id). Rows written by one save share
@@ -249,6 +330,7 @@ class QualityBundleView(APIView):
             )
             summary["total_pass"] = bundle_pass
             part_list.append(summary)
+        _attach_scanners(part_list, bundle.get("stl_no"))
 
         # Today's QC history for the whole bundle (so defects stay visible
         # after a repair brings the live counter back to 0): found/repaired/
