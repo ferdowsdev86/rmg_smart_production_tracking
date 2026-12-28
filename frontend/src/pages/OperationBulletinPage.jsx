@@ -1,5 +1,5 @@
 import { useMemo, useRef, useState } from "react";
-import { useSearchParams } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import {
   ArrowDown,
@@ -9,6 +9,7 @@ import {
   Copy,
   Eye,
   FileSpreadsheet,
+  ListTree,
   Pencil,
   PlusCircle,
   Printer,
@@ -184,7 +185,8 @@ function BulletinList({ onNew, onEdit, onCopy, onView }) {
                     </button>
                   </th>
                 ))}
-                <th className="px-3 py-2 font-semibold">Action</th>
+                {/* stays in view on wide screens while the other columns scroll */}
+                <th className="bg-teal-600 px-3 py-2 font-semibold lg:sticky lg:right-0 lg:shadow-[-8px_0_8px_-8px_rgba(15,23,42,0.18)]">Action</th>
               </tr>
               <tr className="bg-slate-50">
                 <td className="border-b border-slate-200" />
@@ -202,7 +204,7 @@ function BulletinList({ onNew, onEdit, onCopy, onView }) {
                     />
                   </td>
                 ))}
-                <td className="border-b border-slate-200" />
+                <td className="border-b border-slate-200 bg-slate-50 lg:sticky lg:right-0 lg:shadow-[-8px_0_8px_-8px_rgba(15,23,42,0.18)]" />
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
@@ -212,7 +214,7 @@ function BulletinList({ onNew, onEdit, onCopy, onView }) {
                 <tr><td colSpan={11} className="px-4 py-10 text-center text-slate-400">No operation bulletin found.</td></tr>
               ) : (
                 visible.map((r, i) => (
-                  <tr key={r.obm_id} className="text-center hover:bg-slate-50">
+                  <tr key={r.obm_id} className="group text-center hover:bg-slate-50">
                     <td className="px-3 py-2 text-slate-500">{first + i}</td>
                     <td className="px-3 py-2">{r.unit_name}</td>
                     <td className="px-3 py-2">{r.buyer_name}</td>
@@ -223,7 +225,7 @@ function BulletinList({ onNew, onEdit, onCopy, onView }) {
                     <td className="px-3 py-2 tabular-nums">{show(r.pitch_time)}</td>
                     <td className="px-3 py-2 tabular-nums">{show(r.efficiency)}</td>
                     <td className="px-3 py-2 tabular-nums">{show(r.planed_working_hour)}</td>
-                    <td className="whitespace-nowrap px-3 py-2">
+                    <td className="whitespace-nowrap bg-white px-3 py-2 group-hover:bg-slate-50 lg:sticky lg:right-0 lg:shadow-[-8px_0_8px_-8px_rgba(15,23,42,0.18)]">
                       <button type="button" onClick={() => onEdit(r.obm_id)} className="mr-1.5 inline-flex items-center gap-1 rounded-md border border-teal-500 px-2 py-1 text-xs font-semibold text-teal-700 hover:bg-teal-50">
                         <Pencil className="h-3.5 w-3.5" /> {readOnly ? "Open" : "Edit"}
                       </button>
@@ -232,9 +234,12 @@ function BulletinList({ onNew, onEdit, onCopy, onView }) {
                           <Copy className="h-3.5 w-3.5" /> Copy
                         </button>
                       ) : null}
-                      <button type="button" onClick={() => onView(r.obm_id)} className="inline-flex items-center gap-1 rounded-md border border-slate-300 px-2 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50">
+                      <button type="button" onClick={() => onView(r.obm_id)} className="mr-1.5 inline-flex items-center gap-1 rounded-md border border-slate-300 px-2 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50">
                         <Eye className="h-3.5 w-3.5" /> View
                       </button>
+                      <Link to={`/line-layout?style=${r.obm_id}`} title="Open the Line Layout of this style: its saved layout, or the form to generate one" className="inline-flex items-center gap-1 rounded-md border border-blue-500 px-2 py-1 text-xs font-semibold text-blue-700 hover:bg-blue-50">
+                        <ListTree className="h-3.5 w-3.5" /> Layout
+                      </Link>
                     </td>
                   </tr>
                 ))
