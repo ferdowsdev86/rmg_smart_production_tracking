@@ -6,6 +6,7 @@ import {
   CheckCircle2,
   ClipboardX,
   Cpu,
+  Hand,
   PackageSearch,
   Puzzle,
   RefreshCw,
@@ -107,7 +108,10 @@ function ScannerPhoto({ url, name }) {
 /** The people who scanned one part at the sewing stations: photo, name, ID
     and the process their machine does (from the saved line layout of the
     bundle's style), with the machine and the time of the scan. */
-function PartScanners({ part }) {
+const samePerson = (by, o) =>
+  !!by && by.machin_id === o.machin_id && by.operator_id === o.operator_id;
+
+function PartScanners({ part, picked = null, onPick, disabled = false }) {
   // the first two rows are shown; the rest open on demand so the defect
   // entry below stays on screen
   const [all, setAll] = useState(false);
@@ -116,6 +120,8 @@ function PartScanners({ part }) {
   const people =
     part.operators ??
     (part.stations || []).map((s) => ({ ...s, process: [], name: null }));
+  // a tapped person further down the list stays on screen
+  const showAll = all || people.findIndex((o) => samePerson(picked, o)) >= FIRST;
   if (!people.length) {
     return part.scanned ? null : (
       <div className="mb-3 rounded-xl bg-slate-50 px-3 py-2 text-[12px] text-slate-500 ring-1 ring-slate-200">
@@ -129,26 +135,66 @@ function PartScanners({ part }) {
         <ScanLine className="h-3.5 w-3.5 text-emerald-600" />
         Scanned by
         <span className="rounded-full bg-emerald-50 px-1.5 text-[11px] font-bold text-emerald-700">{people.length}</span>
+        {onPick ? (
+          <span className="inline-flex items-center gap-1 rounded-full bg-rose-50 px-2 py-0.5 text-[11px] font-semibold normal-case tracking-normal text-rose-700 ring-1 ring-rose-200">
+            <Hand className="h-3 w-3" />
+            Tap the person who made the defect
+          </span>
+        ) : null}
         {people.length > FIRST ? (
           <button
             type="button"
             onClick={() => setAll((v) => !v)}
             className="ml-auto rounded-lg bg-slate-100 px-2.5 py-1 text-[11px] font-semibold normal-case tracking-normal text-slate-700 hover:bg-slate-200"
           >
-            {all ? "Show less" : `Show all ${people.length}`}
+            {showAll ? "Show less" : `Show all ${people.length}`}
           </button>
         ) : null}
       </div>
       <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
-        {(all ? people : people.slice(0, FIRST)).map((o) => {
+        {(showAll ? people : people.slice(0, FIRST)).map((o) => {
           const process = (o.process || []).join(" + ");
+          // only a person whose card is known can take a defect
+          const canPick = !!onPick && !!o.operator_id;
+          const on = canPick && samePerson(picked, o);
+          const toggle = () => {
+            if (disabled) return;
+            onPick(on ? null : { machin_id: o.machin_id, operator_id: o.operator_id, name: o.name });
+          };
           return (
             <div
               key={`${o.machin_id}-${o.operator_id || "x"}-${o.date}`}
-              className="flex min-w-0 items-start gap-2.5 rounded-xl bg-white p-2 ring-1 ring-slate-200"
+              {...(canPick
+                ? {
+                    role: "button",
+                    tabIndex: 0,
+                    "aria-pressed": on,
+                    title: on ? "Tap again to clear" : "Tap: the defect on this part was made by this person",
+                    onClick: toggle,
+                    onKeyDown: (e) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        toggle();
+                      }
+                    },
+                  }
+                : {})}
+              className={`relative flex min-w-0 items-start gap-2.5 rounded-xl p-2 text-left transition ${canPick ? "cursor-pointer select-none " : ""}${
+                on
+                  ? "bg-rose-50 ring-2 ring-rose-500 shadow-md"
+                  : canPick
+                    ? "bg-white ring-1 ring-slate-200 hover:bg-rose-50/50 hover:ring-rose-300 active:scale-[0.99]"
+                    : "bg-white ring-1 ring-slate-200"
+              }`}
             >
               <ScannerPhoto url={o.photo_url} name={o.name} />
               <div className="min-w-0 flex-1 leading-tight">
+                {on ? (
+                  <span className="mb-1 inline-flex items-center gap-1 rounded-full bg-rose-600 px-2 py-0.5 text-[10.5px] font-bold uppercase tracking-wide text-white">
+                    <CheckCircle2 className="h-3 w-3" />
+                    Defect by
+                  </span>
+                ) : null}
                 <div className="truncate text-[13px] font-bold text-slate-800" title={o.designation ? `${o.name} · ${o.designation}` : o.name || ""}>
                   {o.name || "Operator not known"}
                 </div>
@@ -173,6 +219,12 @@ function PartScanners({ part }) {
                   <span>· {o.date || "—"}{o.time ? ` ${o.time}` : ""}</span>
                   {o.scans > 1 ? <span>· {o.scans} scans</span> : null}
                 </div>
+                {o.marked_defects > 0 ? (
+                  <div className="mt-1 inline-flex items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 text-[10.5px] font-bold text-amber-800" title="Defect pcs of this part already saved against this person">
+                    <ClipboardX className="h-3 w-3" />
+                    {o.marked_defects} defect saved
+                  </div>
+                ) : null}
               </div>
             </div>
           );
@@ -267,7 +319,13 @@ function PartDetail({
       </div>
 
       {/* Who scanned THIS part at the stations: photo, ID and process */}
-      <PartScanners key={part.barcode} part={part} />
+      <PartScanners
+        key={part.barcode}
+        part={part}
+        picked={edit.by || null}
+        onPick={fullyPassed ? undefined : (by) => onEdit({ by })}
+        disabled={saving}
+      />
 
       {fullyPassed ? (
         <div className="mb-2 flex items-center gap-2 rounded-xl bg-rose-50 px-3 py-2 text-[13px] font-bold text-rose-700 ring-1 ring-rose-200">
@@ -381,17 +439,24 @@ function PartDetail({
           <>
             <span className="text-xs font-medium text-amber-600">
               Unsaved — {chipTotal} defect pcs selected on {part.part_name}
+              {edit.by ? (
+                <span className="font-bold text-rose-700"> · will be saved against {edit.by.name || "the selected person"}</span>
+              ) : null}
             </span>
             <button
               type="button"
-              onClick={() => onEdit({ sel: {}, checkQty: remaining })}
+              onClick={() => onEdit({ sel: {}, checkQty: remaining, by: null })}
               className="text-xs text-slate-500 underline hover:text-slate-700"
             >
               Reset this part
             </button>
           </>
         ) : (
-          <span className="text-xs text-slate-400">No defect type selected on this part</span>
+          <span className={`text-xs ${edit.by ? "font-semibold text-rose-700" : "text-slate-400"}`}>
+            {edit.by
+              ? `${edit.by.name || "Person"} selected — now select the defect type above to save it against them`
+              : "No defect type selected on this part"}
+          </span>
         )}
       </div>
     </div>
@@ -584,6 +649,10 @@ export default function QualityCheck() {
           sl: Number(sl),
           qty,
           barcode: p.barcode,
+          // the person tapped on this part — who made its defects
+          ...(getEdit(p).by
+            ? { machin_id: getEdit(p).by.machin_id, operator_id: getEdit(p).by.operator_id }
+            : {}),
         })),
       );
       const { data } = await api.post("/automation/quality/check/", {
@@ -599,8 +668,10 @@ export default function QualityCheck() {
         return;
       }
       toast.success(
-        `Bundle: checked ${data.check_qty ?? qcCheck}, pass ${data.pass_qty}, defect ${data.defect}, reject ${data.reject}`,
+        `Bundle: checked ${data.check_qty ?? qcCheck}, pass ${data.pass_qty}, defect ${data.defect}, reject ${data.reject}` +
+          (data.operator_marked > 0 ? ` · defect saved against the selected operator` : ""),
       );
+      if (data.operator_warning) toast.error(data.operator_warning, { duration: 7000 });
       resetForNextScan();
     } catch (err) {
       toast.error(err?.response?.data?.detail || err.message || "Failed to save quality check");

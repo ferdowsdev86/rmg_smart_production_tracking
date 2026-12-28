@@ -6,6 +6,7 @@ import toast from "react-hot-toast";
 
 import api from "../lib/api";
 import { useAuthStore } from "../store/useAuthStore";
+import { resolveHrPhotoUrl } from "../lib/hrPhoto";
 
 function todayISO() {
   const d = new Date();
@@ -18,6 +19,81 @@ const pct = (n) => `${(n ?? 0).toFixed ? n.toFixed(2) : n}%`;
 /* Day Efficiency Report — modelled on the ERP sheet, from our own data:
    plan (ERP targets) vs actual (staff punches + QC output), SAH-based. */
 /** Small labelled value for mobile report cards. */
+/** Quality report: the day's defects per person — who made them. People the
+    QC inspector pointed at on Quality Check come first ("Marked by QC"); the
+    rest are the report's own guess (the operator logged in on the part's
+    machine when it was checked). */
+function DefectByOperator({ rows }) {
+  if (!rows?.length) return null;
+  const marked = rows.reduce((a, r) => a + (r.marked_qty || 0), 0);
+  return (
+    <div className="border-b border-slate-200 p-3">
+      <div className="mb-2 flex flex-wrap items-center gap-2">
+        <span className="text-[12px] font-bold uppercase tracking-wide text-slate-700">Defect by operator</span>
+        <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-semibold text-slate-600">{rows.length} people</span>
+        <span className="rounded-full bg-rose-50 px-2 py-0.5 text-[11px] font-semibold text-rose-700 ring-1 ring-rose-200">
+          {marked} pcs marked by QC
+        </span>
+        <span className="text-[11px] text-slate-400">
+          not marked = the operator logged in on the part's machine when it was checked
+        </span>
+      </div>
+      <div className="grid grid-cols-1 gap-2 md:grid-cols-2 xl:grid-cols-3">
+        {rows.map((r) => {
+          const photo = resolveHrPhotoUrl(r.photo_url);
+          return (
+            <div
+              key={`${r.operator_rfid}-${r.machin_id}`}
+              className={`flex min-w-0 items-start gap-2.5 rounded-xl p-2 ring-1 ${r.marked ? "bg-rose-50/60 ring-rose-200" : "bg-white ring-slate-200"}`}
+            >
+              {photo ? (
+                <img src={photo} alt="" loading="lazy" className="h-11 w-11 shrink-0 rounded-lg object-cover ring-1 ring-slate-200" />
+              ) : (
+                <span className="grid h-11 w-11 shrink-0 place-items-center rounded-lg bg-slate-200 text-base font-bold text-slate-500">
+                  {(r.operator_name || "?").trim().charAt(0)}
+                </span>
+              )}
+              <div className="min-w-0 flex-1 leading-tight">
+                <div className="flex items-start gap-2">
+                  <div className="min-w-0 flex-1">
+                    <div className="truncate text-[13px] font-bold text-slate-800">{r.operator_name || `Card ${r.operator_rfid}`}</div>
+                    <div className="truncate text-[11px] text-slate-500">
+                      ID <span className="font-semibold tabular-nums text-slate-700">{r.operator_id}</span>
+                      {r.machin_id ? <span> · M{r.machin_id}{r.machin_code ? ` ${r.machin_code}` : ""}</span> : null}
+                    </div>
+                  </div>
+                  <span className="shrink-0 rounded-lg bg-amber-100 px-2 py-1 text-center text-[15px] font-bold tabular-nums leading-none text-amber-800" title="Defect pcs">
+                    {r.total}
+                  </span>
+                </div>
+                {r.process_name ? (
+                  <div className="mt-1 truncate text-[11.5px] font-semibold text-emerald-800" title={r.process_name}>
+                    {r.station_no != null ? <span className="mr-1 rounded bg-emerald-600 px-1 text-[10px] font-bold text-white">St {r.station_no}</span> : null}
+                    {r.process_name}
+                  </div>
+                ) : null}
+                <div className="mt-1 flex flex-wrap gap-1">
+                  {r.defects.map((d) => (
+                    <span key={d.name} className="rounded bg-white px-1.5 py-0.5 text-[10.5px] font-semibold text-slate-700 ring-1 ring-slate-200">
+                      {d.name} <b className="tabular-nums text-amber-700">×{d.qty}</b>
+                    </span>
+                  ))}
+                </div>
+                <div className="mt-1 flex flex-wrap gap-x-2 text-[10px] font-bold uppercase tracking-wide">
+                  {r.marked_qty > 0 ? <span className="text-rose-700">Marked by QC ×{r.marked_qty}</span> : null}
+                  {r.total - (r.marked_qty || 0) > 0 ? (
+                    <span className="text-slate-400">Not marked ×{r.total - (r.marked_qty || 0)}</span>
+                  ) : null}
+                </div>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
 function MStat({ label, value, tone = "" }) {
   return (
     <div className="rounded-lg bg-slate-50 px-2 py-1.5 text-center">
@@ -841,6 +917,8 @@ export default function Reports() {
             </div>
           </div>
 
+          <DefectByOperator rows={quality.data?.operator_rows} />
+
           {/* mobile: totals + defect list (hourly matrix stays below, scrollable) */}
           <div className="space-y-2 p-3 md:hidden">
             <div className="grid grid-cols-5 gap-1.5">
@@ -857,6 +935,7 @@ export default function Reports() {
                   <span className="text-[11px] text-slate-400">
                     {r.defect_code || "—"}{r.machin_id ? ` · M${r.machin_id}` : ""}
                     {r.operator_name ? ` · ${r.operator_name}` : r.operator_id ? ` · ${r.operator_id}` : ""}
+                    {r.marked ? <b className="text-rose-600"> · marked by QC</b> : null}
                   </span>
                 </span>
                 <span className="shrink-0 rounded-full bg-amber-100 px-2.5 py-1 text-[13px] font-bold tabular-nums text-amber-800">{r.total}</span>
@@ -898,6 +977,14 @@ export default function Reports() {
                         <>
                           <span className="block text-[12px] font-semibold text-slate-800">{r.operator_name}</span>
                           <span className="text-[10px] tabular-nums text-slate-400">ID {r.operator_id}</span>
+                          {r.process_name ? (
+                            <span className="block max-w-[190px] truncate text-[10px] font-semibold text-emerald-700" title={r.process_name}>
+                              {r.station_no != null ? `St ${r.station_no} · ` : ""}{r.process_name}
+                            </span>
+                          ) : null}
+                          {r.marked ? (
+                            <span className="mt-0.5 inline-block rounded bg-rose-100 px-1 text-[9px] font-bold uppercase tracking-wide text-rose-700">Marked by QC</span>
+                          ) : null}
                         </>
                       ) : (
                         <span className="tabular-nums text-slate-500">{r.operator_id || "—"}</span>

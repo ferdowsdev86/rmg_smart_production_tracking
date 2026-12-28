@@ -252,14 +252,19 @@ def _saves(lines: _Lines, start, end) -> list[dict]:
 def _defect_rows(lines: _Lines, start, end) -> list[dict]:
     """Defect-type rows (hour_quality_diffect) in the date range."""
     out = []
+    # machine / operator of a defect: the one QC tapped on Quality Check when
+    # there is one, else the save's own
+    from mbm_automation import qc_defect_operator as qdo
+
+    who = qdo.exprs(qdo.ready())
     with connections["default"].cursor() as cursor:
         cursor.execute(
             "SELECT d.date, HOUR(h.created_at), h.diffect_sl, h.diffect_code, h.diffect_name, "
-            "COALESCE(SUM(h.diffect_qty), 0), d.machin_id, d.operator_id "
+            f"COALESCE(SUM(h.diffect_qty), 0), {who['machin_id']}, {who['operator_id']} "
             "FROM hour_quality_diffect h JOIN day_qc_diffect d ON d.id = h.day_qc_diffect_id "
             "WHERE d.date BETWEEN %s AND %s" + lines.sql("d.line") + " "
-            "GROUP BY d.date, HOUR(h.created_at), h.diffect_sl, h.diffect_code, h.diffect_name, "
-            "d.machin_id, d.operator_id HAVING SUM(h.diffect_qty) > 0",
+            "GROUP BY d.date, 2, h.diffect_sl, h.diffect_code, h.diffect_name, "
+            "7, 8 HAVING SUM(h.diffect_qty) > 0",
             [start, end],
         )
         for d, hour, sl, code, name, qty, mid, op in cursor.fetchall():
