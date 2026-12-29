@@ -49,6 +49,15 @@ def test_exprs_fall_back_to_the_save_row():
     assert "h.machin_id" in new["machin_id"] and "d.machin_id" in new["machin_id"]
 
 
+def test_exprs_give_both_text_sides_one_collation():
+    # the save and its defect rows may be in different collations; an IF()
+    # over the bare columns then breaks MAX() with "Illegal mix of collations"
+    new = qdo.exprs(True)
+    for col in ("operator_id", "machin_code"):
+        assert f"CONVERT(d.{col} USING utf8mb4)" in new[col]
+        assert f"CONVERT(h.{col} USING utf8mb4)" in new[col]
+
+
 def test_by_operator_rolls_defects_up_per_person_marked_first():
     rows = [
         {"operator_rfid": "A", "operator_id": "20L1", "operator_name": "POLY", "machin_id": 13,
