@@ -252,6 +252,42 @@ export function deriveMachines(D, shift, rates, operators) {
   return { machines: out, machineHourTarget: lineHourTarget, bottleneck, runningCount };
 }
 
+/* ---------------- station view: one style at a time --------------------- */
+
+export const sameStyle = (a, b) =>
+  String(a || "").replace(/\s+/g, " ").trim().toUpperCase() === String(b || "").replace(/\s+/g, " ").trim().toUpperCase();
+
+/** The styles the station view can be switched between: the ones sewn today
+    (most pieces first) and any layout the lines are listed by. */
+export function stationStyles(D) {
+  const out = [...(D?.machine_eff_summary?.styles || [])];
+  for (const p of D?.line_station_plans || []) {
+    if (!p.stations?.length || out.some((s) => sameStyle(s.style, p.style))) continue;
+    out.push({ style: p.style, obm_id: p.obm_id, has_layout: true, pcs: 0, machines: 0, mapped_machines: 0 });
+  }
+  return out;
+}
+
+/** What the station view lists: the layouts of the picked style, or — when
+    none is picked (or it is not a style of this day) — each line's default
+    layout. `style` is null in the default view of a day with several lines. */
+export function stationView(D, picked) {
+  const plans = (D?.line_station_plans || []).filter((p) => p.stations?.length);
+  const styles = stationStyles(D);
+  const hit = picked ? styles.find((s) => sameStyle(s.style, picked)) : null;
+  if (hit) return { style: hit.style, picked: true, plans: plans.filter((p) => sameStyle(p.style, hit.style)) };
+  const lead = plans.filter((p) => p.default !== false);
+  const names = [...new Set(lead.map((p) => p.style))];
+  return { style: names.length === 1 ? names[0] : null, picked: false, plans: lead };
+}
+
+/** Key of the layouts shown — what the people of the stations are asked for. */
+export const plansKeyOf = (plans) =>
+  (plans || [])
+    .filter((p) => p.obm_id)
+    .map((p) => `${p.floor}:${p.line}:${p.obm_id}`)
+    .join(",");
+
 export function minutesSince(hhmmss) {
   const m = String(hhmmss || "").match(/^(\d{1,2}):(\d{2})/);
   if (!m) return 0;
