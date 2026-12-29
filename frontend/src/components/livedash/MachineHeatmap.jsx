@@ -1,6 +1,6 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
-import { ArrowDown, ArrowUp, ChevronRight, ClipboardCheck, Fingerprint, Search, X } from "lucide-react";
+import { ArrowDown, ArrowUp, Check, ChevronRight, ClipboardCheck, Fingerprint, Search, X } from "lucide-react";
 
 import { resolveHrPhotoUrl } from "../../lib/hrPhoto";
 import { DASH } from "./config";
@@ -108,7 +108,7 @@ function Avatar({ url, name, size = 24, dot = null }) {
         <span style={box} className="grid place-items-center rounded-full bg-slate-200 text-[10px] font-bold text-slate-600">{(name || "?").trim().charAt(0)}</span>
       )}
       {/* presence: green = on the machine now, grey = signed out */}
-      {dot ? <span className={`absolute -bottom-0.5 -right-0.5 h-2 w-2 rounded-full ring-2 ring-white ${dot === "active" ? "bg-emerald-500" : "bg-slate-400"}`} /> : null}
+      {dot ? <span className={`absolute -bottom-0.5 -right-0.5 rounded-full ring-white ${size < 18 ? "h-1.5 w-1.5 ring-1" : "h-2 w-2 ring-2"} ${dot === "active" ? "bg-emerald-500" : "bg-slate-400"}`} /> : null}
     </span>
   );
 }
@@ -131,13 +131,15 @@ function skillTitle(skill) {
 const SKILL_SHORT = { top: "Top skill", has: "Skilled", similar: "Similar", none: "No skill", ungraded: "Ungraded" };
 
 /** Does this person have the skill for the station's process? */
-function SkillBadge({ skill }) {
+function SkillBadge({ skill, short = false }) {
   if (!skill) return null;
   const showEff = skill.efficiency != null && skill.reason !== "none" && skill.reason !== "ungraded";
+  // short = icon and % only (the words are in the tooltip)
+  const words = short ? "" : ` ${SKILL_SHORT[skill.reason] || skill.label}`;
   return (
-    <span className={`shrink-0 whitespace-nowrap rounded px-1 text-[9px] font-bold ring-1 ${SKILL_TONE[skill.level] || "bg-slate-100 text-slate-500 ring-slate-200"}`} title={skillTitle(skill)}>
+    <span className={`shrink-0 whitespace-nowrap rounded px-1 text-[9px] font-bold ring-1 ${SKILL_TONE[skill.level] || "bg-slate-100 text-slate-500 ring-slate-200"}`} title={`${SKILL_SHORT[skill.reason] || skill.label} — ${skillTitle(skill)}`}>
       {SKILL_ICON[skill.reason] || "?"}
-      <span className="hidden md:inline"> {SKILL_SHORT[skill.reason] || skill.label}{showEff ? ` ${skill.efficiency}%` : ""}</span>
+      {words || showEff ? <span className="hidden md:inline">{words}{showEff ? ` ${skill.efficiency}%` : ""}</span> : null}
     </span>
   );
 }
@@ -179,15 +181,15 @@ function GroupIcons({ kind, className = "h-3 w-3" }) {
 
 /** A headed group of people. In the dense table the heading is dropped and
     each person carries the group's icon instead. */
-function PeopleGroup({ kind, count = 0, extra = null, compact = false, children }) {
+function PeopleGroup({ kind, count = 0, extra = null, compact = false, className = "[&+&]:mt-1", children }) {
   const g = GROUP[kind];
   return (
-    <div className={`border-l-2 pl-1.5 ${g.rail} [&+&]:mt-1`} data-group={kind}>
+    <div className={`min-w-0 border-l-2 pl-1.5 ${g.rail} ${className}`} data-group={kind}>
       {compact ? null : (
         <div className={`flex items-center gap-1 whitespace-nowrap text-[9px] font-bold uppercase leading-[14px] tracking-wide ${g.tone}`} title={g.tip}>
           <GroupIcons kind={kind} />
-          <span>{g.label}</span>
-          {g.sub ? <span className="font-semibold normal-case tracking-normal opacity-70">· {g.sub}</span> : null}
+          <span className="shrink-0">{g.label}</span>
+          {g.sub ? <span className="truncate font-semibold normal-case tracking-normal opacity-70">· {g.sub}</span> : null}
           {count > 1 ? <span className="rounded-full bg-emerald-100 px-1 text-[8px] leading-[11px] text-emerald-800">{count}</span> : null}
           {extra}
         </div>
@@ -213,9 +215,29 @@ const pcsHistory = (byHour) =>
     in → out time and worked time. ``kind`` is the group the person stands in;
     the dense table has no group headings, so there the line starts with the
     group's icon. */
-function PersonLine({ kind, state, p, note, compact = false }) {
+function PersonLine({ kind, state, p, note, compact = false, dense = false }) {
   const st = STATE[state];
   const out = p.out_time && p.out_time !== "—" ? p.out_time : null;
+  const pcs =
+    p.pcs != null ? (
+      <span className="hidden shrink-0 rounded bg-slate-800 px-1 text-[9px] font-bold tabular-nums text-white md:inline" title={p.pcs ? `Own output on this machine · ${pcsHistory(p.pcs_by_hour)}` : "No bundle scanned by this person on this machine"}>
+        {fmt(p.pcs)} pcs
+      </span>
+    ) : null;
+  // card no. · in / out time · worked time · note. The dense cell has one
+  // short line for it: someone who left shows the out time only (the in
+  // time is in the tooltip).
+  const facts = (
+    <>
+      {p.card_no ? <span className="font-semibold tabular-nums text-slate-600" title="Card / employee ID">{p.card_no}</span> : null}{" "}
+      {p.in_time ? (
+        <span className="tabular-nums" title={`In ${p.in_time}${out ? ` · out ${out}` : " · still in"} · worked ${p.working_display || "—"}${p.actual_display ? ` (${p.actual_display} without break)` : ""}`}>
+          · {out ? (dense ? `out ${out}` : `${p.in_time} → ${out}`) : `In ${p.in_time}`} · <span className={`font-bold ${p.still_in ? "text-emerald-700" : "text-slate-600"}`}>{p.working_display}</span>
+        </span>
+      ) : null}{" "}
+      {note}
+    </>
+  );
   return (
     <div className={`flex items-center gap-1.5 py-[1px] ${state === "left" ? "opacity-75" : ""}`}>
       <Avatar url={p.photo_url} name={p.name} size={compact ? 18 : 24} dot={state === "active" ? "active" : state === "left" ? "left" : null} />
@@ -224,23 +246,16 @@ function PersonLine({ kind, state, p, note, compact = false }) {
           {compact ? <span className="flex items-center gap-px" title={GROUP[kind].tip}><GroupIcons kind={kind} /></span> : null}
           {st ? <span className={`shrink-0 rounded px-1 text-[8px] font-bold uppercase tracking-wide ring-1 ${st[1]}`} title={st[2]}>{st[0]}</span> : null}
           <span className="min-w-0 flex-1 truncate text-[10.5px] font-bold text-slate-800" title={`${p.name}${p.designation && p.designation !== "—" ? ` · ${p.designation}` : ""}`}>{p.name}</span>
-          <SkillBadge skill={p.skill} />
-          {p.pcs != null ? (
-            <span className="hidden shrink-0 rounded bg-slate-800 px-1 text-[9px] font-bold tabular-nums text-white md:inline" title={p.pcs ? `Own output on this machine · ${pcsHistory(p.pcs_by_hour)}` : "No bundle scanned by this person on this machine"}>
-              {fmt(p.pcs)} pcs
-            </span>
-          ) : null}
+          <SkillBadge skill={p.skill} short={dense} />
+          {dense && !compact ? null : pcs}
         </div>
-        {compact ? null : (
-          <div className="hidden flex-wrap items-center gap-x-1 whitespace-nowrap text-slate-500 md:flex">
-            {p.card_no ? <span className="font-semibold tabular-nums text-slate-600" title="Card / employee ID">{p.card_no}</span> : null}
-            {p.in_time ? (
-              <span className="tabular-nums" title={`In ${p.in_time}${out ? ` · out ${out}` : " · still in"} · worked ${p.working_display || "—"}${p.actual_display ? ` (${p.actual_display} without break)` : ""}`}>
-                · {out ? `${p.in_time} → ${out}` : `In ${p.in_time}`} · <span className={`font-bold ${p.still_in ? "text-emerald-700" : "text-slate-600"}`}>{p.working_display}</span>
-              </span>
-            ) : null}
-            {note}
+        {compact ? null : dense ? (
+          <div className="hidden items-center gap-1 text-slate-500 md:flex">
+            <div className="min-w-0 flex-1 truncate">{facts}</div>
+            {pcs}
           </div>
+        ) : (
+          <div className="hidden flex-wrap items-center gap-x-1 whitespace-nowrap text-slate-500 md:flex">{facts}</div>
         )}
       </div>
     </div>
@@ -340,6 +355,126 @@ function PeopleCell({ info, others, staffRows = [], staffLoaded = false, live = 
   );
 }
 
+const NAME_PREFIX = /^(mst|md|mrs|mr|miss|most|mosammat|sree|sri)\.?$/i;
+/** The word a person is called by: "MST. MITU AKTER" → "MITU". */
+const shortName = (name) => {
+  const parts = String(name || "").trim().split(/\s+/).filter(Boolean);
+  return parts.find((x) => !NAME_PREFIX.test(x)) || parts[0] || "?";
+};
+
+/** Someone else who punched into the machine, as a small face and a name. */
+function MiniPerson({ w, state }) {
+  const noSkill = w.skill?.reason === "none";
+  const tip = [
+    w.name,
+    state === "active" ? "active now" : state === "left" ? "signed out" : null,
+    w.pcs != null ? `${fmt(w.pcs)} pcs` : null,
+    w.in_time ? `in ${w.in_time}${w.out_time && w.out_time !== "—" ? ` → ${w.out_time}` : ""}` : null,
+    w.working_display ? `worked ${w.working_display}` : null,
+    w.skill ? SKILL_SHORT[w.skill.reason] || w.skill.label : null,
+  ].filter(Boolean).join(" · ");
+  return (
+    <span className={`flex min-w-0 items-center gap-0.5 ${state === "left" ? "opacity-70" : ""}`} title={tip}>
+      <Avatar url={w.photo_url} name={w.name} size={14} dot={state} />
+      <span className={`max-w-[46px] truncate text-[9px] font-bold normal-case tracking-normal ${noSkill ? "text-rose-700" : "text-slate-600"}`}>
+        {shortName(w.name)}{noSkill ? " ✕" : ""}
+      </span>
+    </span>
+  );
+}
+
+/** The people of a table row, side by side so every row keeps one height:
+    MACHINE PUNCH on the left — the person leading the machine (punched in
+    now, most pieces) in full, the others as small faces beside the heading —
+    and ASSIGNED (the bulletin's person) on the right (under it when the
+    table is narrow, ``wide`` = false). The assigned person
+    who leads the machine is not repeated: the right side just says so.
+    Everyone, in full, is in the drawer (``onMore``). */
+function PeopleRow({ info, others, staffRows = [], staffLoaded = false, live = false, hasMachine = true, compact = false, wide = false, onMore }) {
+  const working = mergeWorking(staffRows, info ? info.working : others, staffLoaded);
+  const stateOf = (w) => (live ? (w.still_in ? "active" : "left") : null);
+  const ranked = [...working].sort((x, y) => Number(!!y.still_in) - Number(!!x.still_in) || (Number(y.pcs) || 0) - (Number(x.pcs) || 0));
+  const lead = ranked[0] || null;
+  const same = info ? working.find((w) => w.is_assigned) || null : null;
+  const sameLeads = !!same && same === lead;
+  // the assigned person who is here but does not lead stands on the right
+  const extras = ranked.slice(1).filter((w) => w !== same);
+  const shownExtras = extras.slice(0, 2);
+  const a = info?.assigned;
+  const empty = "py-[1px] text-[9.5px] italic leading-tight text-slate-400";
+  // side by side where the table has the room, one under the other elsewhere
+  const cols = info && wide ? "grid-cols-[minmax(0,1.3fr)_minmax(0,1fr)]" : "grid-cols-1";
+  const groupCls = wide ? "" : "[&+&]:mt-1";
+  const more = extras.length ? (
+    <button type="button" onClick={onMore} className="ml-auto flex min-w-0 items-center gap-1 hover:opacity-80" aria-label={`${extras.length} more people punched into this machine`}>
+      {compact ? null : shownExtras.map((w) => <MiniPerson key={w.uid} w={w} state={stateOf(w)} />)}
+      {compact || extras.length > shownExtras.length ? (
+        <span className="shrink-0 rounded-full bg-slate-200 px-1 text-[8px] font-bold leading-[12px] text-slate-700" title={extras.map((w) => w.name).join(", ")}>
+          +{compact ? extras.length : extras.length - shownExtras.length}
+        </span>
+      ) : null}
+    </button>
+  ) : null;
+  return (
+    <div className={`grid gap-x-2 ${cols}`}>
+      <PeopleGroup kind="punched" count={working.length} compact={compact} className={groupCls} extra={more}>
+        <div className="flex items-center gap-1">
+          <div className="min-w-0 flex-1">
+            {lead ? (
+              <PersonLine
+                kind={sameLeads ? "both" : "punched"}
+                state={stateOf(lead)}
+                p={lead}
+                compact={compact}
+                dense
+                note={
+                  info ? null : lead.assigned_station != null ? (
+                    <span className="font-bold text-indigo-700" title={`The bulletin assigns this person to station ${lead.assigned_station}: ${lead.assigned_process || ""} — the skill shown is for that process`}>· assigned to St {lead.assigned_station}</span>
+                  ) : others ? (
+                    <span className="text-slate-400">· not in the bulletin</span>
+                  ) : null
+                }
+              />
+            ) : (
+              <div className={empty}>{!hasMachine ? "No machine on this station" : live ? "No one punched in today" : "No punch that day"}</div>
+            )}
+          </div>
+          {compact ? more : null}
+        </div>
+      </PeopleGroup>
+      {info ? (
+        <PeopleGroup kind="assigned" compact={compact} className={groupCls}>
+          {sameLeads ? (
+            <div className="flex items-center gap-1 whitespace-nowrap py-[1px] text-[10px] font-bold leading-tight text-emerald-700" title={`${same.name} — the person the Operation Bulletin assigns to this process — is the one punched into the machine`}>
+              {compact ? <ClipboardCheck className="h-3 w-3 shrink-0 text-indigo-600" aria-hidden="true" /> : null}
+              <Check className="h-3 w-3 shrink-0" aria-hidden="true" />
+              <span className="truncate">Same person<span className="font-semibold text-slate-400"> · on the station</span></span>
+            </div>
+          ) : same ? (
+            <PersonLine kind="both" state={stateOf(same)} p={same} compact={compact} dense />
+          ) : a ? (
+            <PersonLine
+              kind="assigned"
+              p={a}
+              compact={compact}
+              dense
+              note={
+                !a.present ? (
+                  <span className="font-bold text-rose-700">· no punch today</span>
+                ) : a.at_machines?.length ? (
+                  <span className="font-bold text-amber-700" title={`${a.name} is punched into ${a.at_machines.map((x) => `M${x}`).join(", ")}, not this station`}>· {live ? "now at" : "was at"} {a.at_machines.map((x) => `M${x}`).join(", ")}</span>
+                ) : null
+              }
+            />
+          ) : (
+            <div className={empty}>No one assigned in the bulletin</div>
+          )}
+        </PeopleGroup>
+      ) : null}
+    </div>
+  );
+}
+
 /** Phone width: the same two groups as faces only, each behind its icon
     (names are in the drawer). */
 function PeopleAvatars({ info, others, staffRows = [], staffLoaded = false, live = false }) {
@@ -373,6 +508,9 @@ function PeopleAvatars({ info, others, staffRows = [], staffLoaded = false, live
   );
 }
 
+/* table width (px) from which a station's people stand side by side */
+const WIDE_TABLE = 900;
+
 const stationKey = (plan, slot) => `${plan.floor}-${plan.line}-${slot.slot_no ?? slot.station_no}`;
 
 const FILTERS = [
@@ -394,6 +532,20 @@ export default function MachineHeatmap({ D, shift, mach, staff, people, peopleLo
   const [showFuture, setShowFuture] = useState(false);
   const [showNoPunch, setShowNoPunch] = useState(false);
   const [drawer, setDrawer] = useState(null); // {machine, hour?}
+  // the station cell puts its people side by side only when the table itself
+  // is wide enough — its width, not the window's: the sidebar may be open
+  const wrapRef = useRef(null);
+  const [wide, setWide] = useState(false);
+  useEffect(() => {
+    const el = wrapRef.current;
+    if (!el) return undefined;
+    const measure = () => setWide(el.clientWidth >= WIDE_TABLE);
+    measure();
+    if (typeof ResizeObserver === "undefined") return undefined;
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
 
   // only machines where someone punched today are listed; the rest stay
   // behind the "no punch" toggle (all machines remain in the data)
@@ -498,7 +650,7 @@ export default function MachineHeatmap({ D, shift, mach, staff, people, peopleLo
   const colCount = 1 + visibleHours.length + ((!showFuture && futureCount > 0) || showFuture ? 1 : 0) + 5;
   // the hourly cells are the focus: station, process and people share the
   // one sticky column on the left so the hours stay on screen
-  const leftW = "w-[150px] md:w-[318px]";
+  const leftW = wide ? "w-[460px]" : "w-[150px] md:w-[318px]";
   const pillH = compact ? "h-[20px]" : "h-[26px]";
 
   // people of a row: a layout station, or a machine outside the layout
@@ -641,10 +793,10 @@ export default function MachineHeatmap({ D, shift, mach, staff, people, peopleLo
         </div>
       ) : null}
 
-      <div className="overflow-auto rounded-lg ring-1 ring-slate-200" style={{ maxHeight: "72vh" }}>
+      <div ref={wrapRef} className="overflow-auto rounded-lg ring-1 ring-slate-200" style={{ maxHeight: "72vh" }}>
         <table className="min-w-full border-separate border-spacing-0 text-center tabular-nums">
           <thead className="sticky top-0 z-20">
-            <tr className={`${cellText} font-bold uppercase tracking-wide text-slate-500`}>
+            <tr className={`${cellText} whitespace-nowrap font-bold uppercase tracking-wide text-slate-500`}>
               <th className="sticky left-0 z-30 border-b border-r border-slate-200 bg-slate-50 px-2 py-1.5 text-left" title="Station and machine, the process the line layout puts there, who the bulletin assigns and who is working — with their skill">
                 Station · process · people
               </th>
@@ -703,7 +855,7 @@ export default function MachineHeatmap({ D, shift, mach, staff, people, peopleLo
                   <tr key={item.key} className={cellText}>
                     <td className="sticky left-0 z-10 border-b border-r border-slate-200 bg-slate-50 px-2 py-1 text-left align-middle">
                       <div className={leftW}>
-                        <div className="flex items-center gap-1.5">
+                        <div className="flex min-h-[18px] items-center gap-1.5">
                           <StationBadge no={slot.station_no} />
                           {item.dupOf ? (
                             <span className="text-[10px] font-semibold text-slate-500">M{item.dupOf} — listed above</span>
@@ -715,8 +867,8 @@ export default function MachineHeatmap({ D, shift, mach, staff, people, peopleLo
                         <ProcessLine row={{ ...slot, style: item.plan.style, mapped: true, pcs: 0, current: false }} showStyle={false} showStation={false} />
                         {item.dupOf ? null : (
                           <>
-                            <div className="mt-0.5 hidden md:block">
-                              <PeopleCell info={infoFor(item)} staffRows={[]} staffLoaded={!!staffMap} live={live} hasMachine={false} compact={compact} />
+                            <div className="mt-0.5 hidden border-t border-dashed border-slate-200 pt-0.5 md:block">
+                              <PeopleRow info={infoFor(item)} staffRows={[]} staffLoaded={!!staffMap} live={live} hasMachine={false} compact={compact} wide={wide} />
                             </div>
                             <div className="md:hidden">
                               <PeopleAvatars info={infoFor(item)} staffRows={[]} staffLoaded={!!staffMap} live={live} />
@@ -735,7 +887,7 @@ export default function MachineHeatmap({ D, shift, mach, staff, people, peopleLo
                     <td className="border-b border-slate-100 px-1 text-slate-300">—</td>
                     <td className="border-b border-slate-100 px-2 text-left">
                       <span className="whitespace-nowrap rounded-full bg-slate-100 px-1.5 py-0.5 text-[10px] font-bold text-slate-500">{item.dupOf ? "Same machine" : "No machine"}</span>
-                      <div className="mt-0.5 w-[140px] whitespace-normal text-[9.5px] font-medium leading-tight text-slate-400">{item.dupOf ? "Placed on two stations" : "Assign in Line Layout"}</div>
+                      <div className="mt-0.5 w-[116px] whitespace-normal text-[9.5px] font-medium leading-tight text-slate-400">{item.dupOf ? "Placed on two stations" : "Assign in Line Layout"}</div>
                     </td>
                   </tr>
                 );
@@ -788,20 +940,33 @@ export default function MachineHeatmap({ D, shift, mach, staff, people, peopleLo
                             </span>
                           )
                         ) : null}
-                        <ChevronRight className="ml-auto h-3 w-3 shrink-0 text-slate-300" />
+                        {/* wide screen: the other styles this machine sewed today, beside the machine no. */}
+                        {wide && procLines.length > 1 ? (
+                          <span
+                            className="ml-auto flex min-w-0 items-center gap-1 whitespace-nowrap text-[9.5px] font-normal leading-tight"
+                            title={procLines.slice(1).map((r) => `${r.style} · ${fmt(r.pcs || 0)} pcs${r.mapped ? "" : ` · ${WHY_NOT[r.reason] || "no process SMV"}`}${r.current ? " · sewing it now" : ""}`).join("\n")}
+                          >
+                            <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${procLines[1].current ? "bg-blue-500" : "bg-slate-200"}`} />
+                            <span className="min-w-0 truncate font-semibold text-slate-500">{procLines[1].style}</span>
+                            {procLines[1].mapped ? null : <span className="shrink-0 italic text-amber-700">{procLines[1].reason === "no_layout" ? "no layout" : "not in layout"}</span>}
+                            {procLines[1].pcs ? <span className="shrink-0 tabular-nums text-slate-400">{fmt(procLines[1].pcs)} pcs</span> : null}
+                            {procLines.length > 2 ? <span className="shrink-0 rounded-full bg-slate-200 px-1 text-[8px] font-bold text-slate-700">+{procLines.length - 2}</span> : null}
+                          </span>
+                        ) : null}
+                        <ChevronRight className={`${wide && procLines.length > 1 ? "" : "ml-auto"} h-3 w-3 shrink-0 text-slate-300`} />
                       </button>
                       {/* what the line layout has this machine sewing: process + SMV, per style */}
-                      {procLines.slice(0, 2).map((row) => (
+                      {procLines.slice(0, wide ? 1 : 2).map((row) => (
                         <ProcessLine key={row.style} row={row} showStyle={manyStyles || procLines.length > 1} showStation={!slot} />
                       ))}
-                      {procLines.length > 2 ? (
+                      {!wide && procLines.length > 2 ? (
                         <button type="button" onClick={open} className="text-[9.5px] font-semibold text-blue-600 hover:underline">
                           +{procLines.length - 2} more style{procLines.length > 3 ? "s" : ""}
                         </button>
                       ) : null}
                       {/* who is assigned, who is working, and their skill */}
                       <div className="mt-0.5 hidden border-t border-dashed border-slate-200 pt-0.5 md:block">
-                        <PeopleCell info={info} others={others} staffRows={staffRows} staffLoaded={!!staffMap} live={live} compact={compact} />
+                        <PeopleRow info={info} others={others} staffRows={staffRows} staffLoaded={!!staffMap} live={live} compact={compact} wide={wide} onMore={open} />
                       </div>
                       <button type="button" onClick={open} className="block md:hidden" aria-label="People on this machine">
                         <PeopleAvatars info={info} others={others} staffRows={staffRows} staffLoaded={!!staffMap} live={live} />
@@ -849,7 +1014,7 @@ export default function MachineHeatmap({ D, shift, mach, staff, people, peopleLo
                   </td>
                   <td className="border-b border-slate-100 px-2 text-left" title={action}>
                     <span className={`whitespace-nowrap rounded-full px-1.5 py-0.5 text-[10px] font-bold ${pill.cls}`}>{pill.label}</span>
-                    <div className="mt-0.5 w-[140px] whitespace-normal text-[9.5px] font-medium leading-tight text-slate-500">{action}</div>
+                    <div className="mt-0.5 w-[116px] whitespace-normal text-[9.5px] font-medium leading-tight text-slate-500">{action}</div>
                   </td>
                 </tr>
               );
@@ -877,7 +1042,7 @@ export default function MachineHeatmap({ D, shift, mach, staff, people, peopleLo
 
       <p className="mt-1.5 text-[10px] leading-snug text-slate-400">
         Listed in the station order of the saved line layout (<span className="font-semibold text-slate-500">St</span> = station), each with its process and SMV; machines that are not in the layout follow below.{" "}
-        <span className="font-semibold text-slate-500"><ClipboardCheck className="inline h-3 w-3 text-indigo-600" /> Assigned</span> = the person the Operation Bulletin puts on the process, <span className="font-semibold text-slate-500"><Fingerprint className="inline h-3 w-3 text-emerald-600" /> Machine punch</span> = everyone who punched into the machine that day: <span className="font-semibold text-slate-500">Active</span> = punched into the machine now, <span className="font-semibold text-slate-500">Left</span> = signed out (in → out time, worked time and own pieces stay listed; shown once when it is the assigned person); a machine nobody is punched into is <span className="font-semibold text-slate-500">Inactive</span>; the skill badge is from the skill matrix for that process.{" "}
+        <span className="font-semibold text-slate-500"><ClipboardCheck className="inline h-3 w-3 text-indigo-600" /> Assigned</span> = the person the Operation Bulletin puts on the process, <span className="font-semibold text-slate-500"><Fingerprint className="inline h-3 w-3 text-emerald-600" /> Machine punch</span> = who punched into the machine that day — the one leading it (punched in now, most pieces) in full, the others as small faces beside the heading (open the row for everyone): <span className="font-semibold text-slate-500">Active</span> = punched into the machine now, <span className="font-semibold text-slate-500">Left</span> = signed out (in → out time, worked time and own pieces stay listed; shown once when it is the assigned person); a machine nobody is punched into is <span className="font-semibold text-slate-500">Inactive</span>; the skill badge is from the skill matrix for that process (✓ skilled · ≈ similar skill · ✕ no skill · ? not graded).{" "}
         <span className="font-semibold text-slate-500">Target</span> = hour target × hours worked so far; <span className="font-semibold text-slate-500">± Target</span> = total − target (red = behind, green = ahead).{" "}
         <span className="font-semibold text-slate-500">Eff%</span> = pieces × process SMV ÷ worked minutes, with the process, SMV and hour target of each machine taken from the saved line layout of the style it sewed.
         When a line sews more than one style, each style's pieces use that style's own layout. <span className="font-semibold">~</span> = part of the pieces have no layout SMV (estimate) ·
