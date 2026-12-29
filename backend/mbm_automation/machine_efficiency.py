@@ -15,6 +15,11 @@ A line often sews more than one style in a day. Every style's pieces are
 valued with that style's OWN layout, so a machine's efficiency and hour
 target follow how much of each style it actually produced.
 
+A sewn style finds its layout by name: the same text, else the same style
+under another spelling of the ERP, else another colour of the same article
+(:mod:`mbm_automation.style_names`). A row says how it was matched
+(``match``) and what the bundles call the style (``label``, ``sewn_as``).
+
 Everything in this module is pure (no DB) except :func:`load_layout_rows`.
 """
 
@@ -22,6 +27,9 @@ from __future__ import annotations
 
 import time
 from typing import Any, Iterable
+
+from mbm_automation import style_names
+from mbm_automation.style_names import style_key  # noqa: F401  (used by callers)
 
 # why a style's pieces could not be valued
 NO_LAYOUT = "no_layout"          # nothing saved for this style on the line
@@ -34,11 +42,6 @@ def _num(value: Any) -> float:
     except (TypeError, ValueError):
         return 0.0
     return out if out == out else 0.0  # NaN → 0
-
-
-def style_key(value: Any) -> str:
-    """Comparable style number: trimmed, single-spaced, upper-cased."""
-    return " ".join(str(value or "").split()).upper()
 
 
 def layout_slots(result: dict | None) -> list[dict]:
@@ -135,6 +138,32 @@ def build_index(layout_rows: Iterable[dict]) -> dict[tuple[int, int, str], dict]
     return index
 
 
+def resolve(index: dict, line_key: tuple[int, int], style: Any) -> tuple[str, str | None]:
+    """The layout on a line that a sewn style belongs to: ``(style key of the
+    layout in the index, how it matched)``. Without one the style keeps its
+    own key and the match is None. The closest match wins, then the newest
+    save."""
+    skey = style_key(style)
+    if not skey:
+        return "", None
+    line_key = (int(line_key[0]), int(line_key[1]))
+    if (line_key[0], line_key[1], skey) in index:
+        return skey, style_names.EXACT
+    best: tuple[int, str, str] | None = None  # (rank, updated_at, key)
+    for (floor, line, key), entry in index.items():
+        if (floor, line) != line_key:
+            continue
+        how = style_names.style_match(skey, key)
+        if how is None:
+            continue
+        rank, saved = style_names.RANK[how], entry["updated_at"]
+        if best is None or rank < best[0] or (rank == best[0] and saved > best[1]):
+            best = (rank, saved, key)
+    if best is None:
+        return skey, None
+    return best[2], next(h for h, r in style_names.RANK.items() if r == best[0])
+
+
 def _latest_layout_with(index: dict, line_key: tuple[int, int], machine_no: int) -> str:
     """Style key of the newest layout on the line that holds this machine."""
     best = ("", "")
@@ -165,14 +194,22 @@ def compute(
     last_style = last_style or {}
     line_last_style = line_last_style or {}
     out: dict[str, dict] = {}
+    resolved: dict[tuple, tuple[str, str | None]] = {}
+
+    def layout_of(line_key: tuple[int, int], style: Any) -> tuple[str, str | None]:
+        """The key a sewn style is listed under — its layout's when it has one."""
+        key = (line_key, style_key(style))
+        if key not in resolved:
+            resolved[key] = resolve(index, line_key, style)
+        return resolved[key]
 
     for machine_no, line_key in machines.items():
         line_key = (int(line_key[0]), int(line_key[1]))
         # the style this machine is on NOW: its own latest scan, else the
         # line's latest scan, else the newest layout that holds the machine
         current = (
-            style_key(last_style.get(machine_no))
-            or style_key(line_last_style.get(line_key))
+            layout_of(line_key, last_style.get(machine_no))[0]
+            or layout_of(line_key, line_last_style.get(line_key))[0]
             or _latest_layout_with(index, line_key, machine_no)
         )
 
@@ -186,6 +223,10 @@ def compute(
             slot = entry["machines"].get(machine_no) if entry else None
             row = {
                 "style": (entry or {}).get("style_no") or label or "Unknown style",
+                # what the bundles call the style ({name: pieces}) and how
+                # that name found the layout
+                "sewn": {},
+                "match": None,
                 "obm_id": (entry or {}).get("obm_id"),
                 "mapped": slot is not None,
                 "reason": None if slot is not None else (NOT_IN_LAYOUT if entry else NO_LAYOUT),
@@ -207,9 +248,16 @@ def compute(
             if pcs <= 0:
                 continue
             # pieces without a style (legacy pulse) follow the current style
-            skey = style_key(style) or current
-            row = row_for(skey, str(style or "").strip())
+            name = str(style or "").strip()
+            skey, how = layout_of(line_key, name)
+            if not skey:
+                skey, how = current, None
+            row = row_for(skey, name)
             row["pcs"] += pcs
+            if name:
+                row["sewn"][name] = row["sewn"].get(name, 0) + pcs
+            if how and style_names.RANK[how] > style_names.RANK.get(row["match"], -1):
+                row["match"] = how
             for hour, qty in by_hour.items():
                 if qty:
                     row["by_hour"][int(hour)] = row["by_hour"].get(int(hour), 0) + int(qty)
@@ -239,6 +287,7 @@ def compute(
         ordered = sorted(rows.values(), key=lambda r: (not r["current"], -r["pcs"], r["style"]))
         for row in ordered:
             row["by_hour"] = {str(h): q for h, q in sorted(row["by_hour"].items())}
+            row["label"], row["sewn_as"] = _names(row["style"], row["sewn"])
         lead = next((r for r in ordered if r["mapped"]), None)
 
         if hours_needed > 0:
@@ -277,6 +326,13 @@ def compute(
     return out
 
 
+def _names(style: str, sewn: dict[str, int]) -> tuple[str, list[str]]:
+    """``(label, sewn_as)``: the name most pieces were scanned under, and the
+    names scanned that are not the layout's own."""
+    names = sorted(sewn, key=lambda n: (-sewn[n], n))
+    return (names[0] if names else style), [n for n in names if style_key(n) != style_key(style)]
+
+
 def summarise(per_machine: dict[str, dict]) -> dict:
     """Line roll-up: efficiency over the machines that could be valued and
     the styles sewn today with whether each has a layout."""
@@ -296,16 +352,24 @@ def summarise(per_machine: dict[str, dict]) -> dict:
             s = styles.setdefault(
                 style_key(row["style"]),
                 {"style": row["style"], "obm_id": row["obm_id"], "has_layout": False,
-                 "pcs": 0, "mapped_pcs": 0, "machines": 0, "mapped_machines": 0},
+                 "pcs": 0, "mapped_pcs": 0, "machines": 0, "mapped_machines": 0,
+                 "sewn": {}, "match": None},
             )
             s["pcs"] += row["pcs"]
             s["machines"] += 1
+            for name, qty in (row.get("sewn") or {}).items():
+                s["sewn"][name] = s["sewn"].get(name, 0) + qty
+            how = row.get("match")
+            if how and style_names.RANK[how] > style_names.RANK.get(s["match"], -1):
+                s["match"] = how
             if row["reason"] != NO_LAYOUT:
                 s["has_layout"] = True
                 s["obm_id"] = s["obm_id"] or row["obm_id"]
             if row["mapped"]:
                 s["mapped_pcs"] += row["pcs"]
                 s["mapped_machines"] += 1
+    for s in styles.values():
+        s["label"], s["sewn_as"] = _names(s["style"], s["sewn"])
     return {
         "eff_pct": round(earned / worked * 100, 1) if worked > 0 else None,
         "earned_min": int(round(earned)),
@@ -334,17 +398,21 @@ def station_plans(
     """
     line_last_style = line_last_style or {}
     pcs: dict[tuple[int, int, str], int] = {}
+    scanned_as: dict[tuple[int, int, str], dict[str, int]] = {}
     for machine_no, line_key in machines.items():
         for row in (per_machine.get(str(machine_no)) or {}).get("styles") or []:
             key = (int(line_key[0]), int(line_key[1]), style_key(row["style"]))
             pcs[key] = pcs.get(key, 0) + int(row["pcs"] or 0)
+            names = scanned_as.setdefault(key, {})
+            for name, qty in (row.get("sewn") or {}).items():
+                names[name] = names.get(name, 0) + qty
 
     plans = []
     for line_key in sorted({(int(f), int(ln)) for f, ln in machines.values()}):
         layouts = {k[2]: v for k, v in index.items() if (k[0], k[1]) == line_key}
         if not layouts:
             continue
-        now = style_key(line_last_style.get(line_key))
+        now = resolve(index, line_key, line_last_style.get(line_key))[0]
         sewn = sorted(
             (k for k in layouts if pcs.get((*line_key, k), 0) > 0),
             key=lambda k: (-pcs[(*line_key, k)], k),
@@ -357,11 +425,14 @@ def station_plans(
             lead = max(layouts, key=lambda k: layouts[k]["updated_at"])
         for skey in [lead, *(k for k in sewn if k != lead)]:
             entry = layouts[skey]
+            label, sewn_as = _names(entry["style_no"], scanned_as.get((*line_key, skey), {}))
             plans.append(
                 {
                     "floor": line_key[0],
                     "line": line_key[1],
                     "style": entry["style_no"],
+                    "label": label,
+                    "sewn_as": sewn_as,
                     "obm_id": entry["obm_id"],
                     "target_per_hour": entry["target_per_hour"],
                     "default": skey == lead,

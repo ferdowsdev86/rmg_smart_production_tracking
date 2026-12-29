@@ -254,6 +254,11 @@ export function deriveMachines(D, shift, rates, operators) {
 
 /* ---------------- station view: one style at a time --------------------- */
 
+/** What a style row is called on screen: the name the bundles carry. Its
+    `style` stays the key — the name of the saved layout that values it,
+    which may be another spelling or another colour of the same garment. */
+export const styleLabel = (row) => row?.label || row?.style || "";
+
 export const sameStyle = (a, b) =>
   String(a || "").replace(/\s+/g, " ").trim().toUpperCase() === String(b || "").replace(/\s+/g, " ").trim().toUpperCase();
 
@@ -263,7 +268,7 @@ export function stationStyles(D) {
   const out = [...(D?.machine_eff_summary?.styles || [])];
   for (const p of D?.line_station_plans || []) {
     if (!p.stations?.length || out.some((s) => sameStyle(s.style, p.style))) continue;
-    out.push({ style: p.style, obm_id: p.obm_id, has_layout: true, pcs: 0, machines: 0, mapped_machines: 0 });
+    out.push({ style: p.style, label: p.label, obm_id: p.obm_id, has_layout: true, pcs: 0, machines: 0, mapped_machines: 0 });
   }
   return out;
 }

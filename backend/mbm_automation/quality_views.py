@@ -181,7 +181,7 @@ def _attach_scanners(part_list: list[dict], style_no) -> None:
             ck = (line_key, str(day))
             if ck not in indexes:
                 indexes[ck] = me.build_index(me.load_layout_rows([line_key], day))
-            entry = indexes[ck].get((*line_key, wanted))
+            entry = indexes[ck].get((*line_key, me.resolve(indexes[ck], line_key, wanted)[0]))
             slot = (entry or {}).get("machines", {}).get(int(mid))
             if not slot:
                 return None
