@@ -63,6 +63,16 @@ function withDevice(ops, slotNo, m) {
   });
 }
 
+// the style, line and floor a layout is saved under (as the server reads them)
+function layoutKey(result) {
+  const { style = {}, line = {}, inputs = {} } = result || {};
+  return {
+    obm_id: Number(inputs.obm_id || style.obm_id || 0),
+    line_no: Number(line.line_no || inputs.line_no || 0),
+    floor: Number(line.floor || inputs.floor || 0),
+  };
+}
+
 // the "machines matched" figures of the positions as they stand now
 function summarise(ops) {
   const s = { positions: ops.length, assigned: 0, borrowed: 0, no_machine_needed: 0, unassigned: 0 };
@@ -239,25 +249,66 @@ export default function SewingLinePlanner() {
     onError: (err) => toast.error(err?.response?.data?.detail || "Generate failed"),
   });
 
+  // Another screen (a phone scanning on the line) can have the same layout
+  // open. So a layout that is saved already never sends its devices with
+  // Save layout — the stations keep what is stored — and a layout that was
+  // never saved is refused when someone saved one meanwhile.
+  function showStored(why) {
+    toast(why, { icon: "🔄" });
+    if (styleId) openStyle(styleId);
+  }
   // persist: master + date-wise child + the IoT device of every station
   // (saves run one after another, so a quick second scan cannot be overwritten
   // by the save of the first)
   const saveMutation = useMutation({
     scope: { id: "lp-save-layout" },
-    mutationFn: (v) =>
+    mutationFn: () =>
       api
-        .post("/line-planner/erp/save-layout/", { result: v?.result || result, date: punchDate })
+        .post("/line-planner/erp/save-layout/", { result, date: punchDate, expect_new: !isSaved, keep_devices: isSaved })
         .then((r) => r.data),
-    onSuccess: (d, v) => {
+    onSuccess: (d) => {
+      if (d.result) setResult(d.result);
       setIsSaved(true);
       setSavedStyle(String(styleId));
       setDirty(false);
       const devices = d.devices != null ? ` · ${d.devices} IoT device${d.devices === 1 ? "" : "s"}` : "";
-      toast.success(v?.note ? `${v.note} · saved` : `Layout saved · ${d.layout_date}${devices}`);
+      toast.success(`Layout saved · ${d.layout_date}${devices}`);
+    },
+    onError: (err) => {
+      if (err?.response?.status === 409) return showStored("A layout was saved for this style on another screen — showing it");
+      toast.error(err?.response?.data?.detail || "Save failed");
+    },
+  });
+
+  // one station's IoT device of a saved layout: only that station is sent,
+  // and the server changes it on the layout as it is stored now — so two
+  // screens scanning different stations keep both devices. The answer is the
+  // stored layout, shown once no other scan of this screen is on its way.
+  const deviceSaves = useRef(0);
+  const deviceMutation = useMutation({
+    scope: { id: "lp-save-layout" },
+    mutationFn: (v) =>
+      api
+        .post("/line-planner/erp/station-device/", { ...v.key, slot_no: v.slot_no, device: v.device, date: punchDate })
+        .then((r) => r.data),
+    onSuccess: (d, v) => {
+      deviceSaves.current -= 1;
+      if (d.result && deviceSaves.current === 0 && String(layoutKey(d.result).obm_id) === String(styleId)) setResult(d.result);
+      toast.success(`${v.note} · saved`);
     },
     onError: (err, v) => {
-      if (v?.note) setDirty(true);
-      toast.error(err?.response?.data?.detail || "Save failed");
+      deviceSaves.current -= 1;
+      const status = err?.response?.status;
+      if (status === 404 || status === 409) return showStored("This layout was changed on another screen — showing the saved one");
+      // the station goes back to what it had: nothing was saved
+      setResult((cur) => {
+        const ops = cur?.operators ?? cur?.stations ?? [];
+        const at = ops.find((o) => o.slot_no === v.slot_no);
+        if (!at || String(at.machine_no || "") !== String(v.device?.machine_no || "")) return cur;
+        const back = ops.map((o) => (o.slot_no === v.slot_no ? v.before : o));
+        return { ...cur, operators: back, assign_summary: summarise(back) };
+      });
+      toast.error(`${err?.response?.data?.detail || "Save failed"} — station ${v.label} was not changed`);
     },
   });
 
@@ -289,8 +340,26 @@ export default function SewingLinePlanner() {
       : `Station ${label}: device ${slot.machine_no} removed`;
     if (machine && !machine.type_match && !NO_MACHINE.test(slot.machine_type || ""))
       toast(`${machine.machine_no} is ${machine.machine_type || "of an unknown type"} — station ${label} asks for ${slot.machine_type}`, { icon: "⚠️" });
-    if (isSaved) saveMutation.mutate({ result: next, note });
-    else {
+    if (isSaved) {
+      const now = nextOps.find((o) => o.slot_no === slotNo);
+      deviceSaves.current += 1;
+      deviceMutation.mutate({
+        key: layoutKey(result),
+        slot_no: slotNo,
+        label,
+        note,
+        before: slot,
+        device: machine
+          ? {
+              machine_no: now.machine_no,
+              machine_id: now.machine_id,
+              machine_actual_type: now.machine_actual_type,
+              type_match: now.type_match,
+              transfer: now.transfer,
+            }
+          : null,
+      });
+    } else {
       setDirty(true);
       toast.success(`${note} — press Save layout to keep it`);
     }

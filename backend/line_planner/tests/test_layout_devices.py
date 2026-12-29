@@ -118,3 +118,51 @@ def test_save_takes_the_id_and_type_the_machine_has_now():
     # a machine that is no longer listed keeps what was sent
     assert (out[2]["machine_id"], out[2]["type_match"]) == (5, "exact")
     assert out[3]["machine_no"] is None
+
+
+def test_one_station_gets_its_device_and_the_others_are_untouched():
+    result = _result(_slot(1, "S/N", "310013", machine_id=7), _slot(2, "S/N"), _slot(3, "HELPER"))
+    out = layout_store.with_station_device(
+        result, 2, {"machine_no": "310048", "machine_id": 9, "machine_actual_type": "SNAL",
+                    "type_match": "compatible", "transfer": {"machine_no": "310048", "from_line": 4}},
+    )
+    one, two, three = out["operators"]
+    assert one is result["operators"][0] and three is result["operators"][2]
+    assert (two["machine_no"], two["machine_id"], two["machine_missing"]) == ("310048", 9, False)
+    assert out["transfers"] == [{"station_no": 2, "slot_no": 2, "machine_no": "310048", "from_line": 4}]
+    assert out["assign_summary"]["assigned"] == 2
+    # the result that was passed in is not changed
+    assert result["operators"][1]["machine_no"] is None
+
+
+def test_one_station_loses_its_device():
+    result = _result(_slot(1, "S/N", "310013"), _slot(2, "HELPER", "310014"))
+    out = layout_store.with_station_device(result, 1, None)
+    assert out["operators"][0]["machine_no"] is None and out["operators"][0]["machine_missing"] is True
+    assert out["operators"][1]["machine_no"] == "310014"
+    # a helper position asks for no machine, so none is missing there
+    assert layout_store.with_station_device(result, 2, None)["operators"][1]["machine_missing"] is False
+
+
+def test_a_station_the_layout_does_not_have_is_refused():
+    result = _result(_slot(1, "S/N", "310013"))
+    assert layout_store.with_station_device(result, 9, {"machine_no": "310048"}) is None
+    assert layout_store.with_station_device(result, None, None) is None
+
+
+def test_two_screens_scanning_different_stations_keep_both_devices():
+    """Each change is made on the layout as it is stored, not on the copy a
+    screen holds: the second screen's stale copy does not undo the first."""
+    stored = _result(_slot(1, "S/N"), _slot(2, "S/N"), _slot(3, "S/N", "310020"))
+    stored = layout_store.with_station_device(stored, 1, {"machine_no": "310013"})  # screen A
+    stored = layout_store.with_station_device(stored, 2, {"machine_no": "310014"})  # screen B, opened before A's scan
+    assert [o["machine_no"] for o in stored["operators"]] == ["310013", "310014", "310020"]
+
+
+def test_a_full_save_of_a_saved_layout_keeps_the_stored_devices():
+    stored = _result(_slot(1, "S/N", "310013", machine_id=7), _slot(2, "S/N", "310014"), _slot(3, "S/N"))
+    stale = _result(_slot(1, "S/N"), _slot(2, "S/N", "310099"), _slot(3, "S/N", "310020"))
+    out = layout_store.with_devices_of(stale, stored)
+    assert [o["machine_no"] for o in out["operators"]] == ["310013", "310014", None]
+    assert out["operators"][0]["machine_id"] == 7 and out["operators"][2]["machine_missing"] is True
+    assert out["assign_summary"]["assigned"] == 2

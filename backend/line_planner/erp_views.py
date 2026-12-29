@@ -324,6 +324,12 @@ def erp_save_layout_view(request):
     snapshot (child_line_layout) and the IoT device of every station
     (line_layout_iot_device). Each device is saved with the id and type its
     machine has in ``line_layout`` now.
+
+    ``expect_new``: the screen holds a layout that was never saved — 409 when
+    one was saved meanwhile (by another screen) instead of replacing it.
+    ``keep_devices``: the layout is saved already, so the stations keep the
+    devices stored now; a device is changed with ``station-device/``.
+    The answer carries the layout as it is saved (``result``).
     """
     d = request.data or {}
     result = d.get("result")
@@ -347,9 +353,64 @@ def erp_save_layout_view(request):
     except Exception:
         pass  # the machine list is unreachable: save the devices as they were sent
     try:
-        saved = layout_store.save_layout(result, layout_date=layout_date.isoformat(), user=user)
+        saved = layout_store.save_layout(
+            result,
+            layout_date=layout_date.isoformat(),
+            user=user,
+            expect_new=bool(d.get("expect_new")),
+            keep_devices=bool(d.get("keep_devices")),
+        )
+    except layout_store.LayoutExists:
+        return Response(
+            {"detail": "A layout was saved for this style on another screen meanwhile.", "reason": "exists"},
+            status=409,
+        )
     except ValueError as e:
         return Response({"detail": str(e)}, status=400)
+    return Response(saved)
+
+
+@api_view(["POST"])
+def erp_station_device_view(request):
+    """POST /api/line-planner/erp/station-device/
+    Body: {obm_id, line_no, floor, slot_no, device, date}.
+
+    One station of a saved layout gets its IoT device — ``device``:
+    {machine_no, machine_id, machine_actual_type, type_match, transfer} — or
+    loses it (``device: null``). Only that station changes: the change is made
+    on the layout as it is stored now, so screens that have the same layout
+    open cannot wipe each other's devices. The answer carries the layout as
+    it is saved (``result``).
+    """
+    d = request.data or {}
+    obm_id, slot_no = _i(d.get("obm_id")), _i(d.get("slot_no"))
+    if not obm_id or slot_no is None:
+        return Response({"detail": "obm_id and slot_no are required."}, status=400)
+    # unit-wise separation: the style (OB master) must belong to the active unit
+    if not erp_data.get_style(obm_id):
+        return Response({"detail": "OB master not found."}, status=404)
+    device = d.get("device")
+    if device is not None and not (isinstance(device, dict) and str(device.get("machine_no") or "").strip()):
+        return Response({"detail": "device needs a machine_no (or null to remove it)."}, status=400)
+    date_str = (d.get("date") or "").strip()
+    try:
+        layout_date = datetime.strptime(date_str, "%Y-%m-%d").date() if date_str else timezone.localdate()
+    except ValueError:
+        layout_date = timezone.localdate()
+    try:
+        saved = layout_store.save_station_device(
+            obm_id, _i(d.get("line_no"), 0), _i(d.get("floor"), 0), slot_no, device,
+            layout_date=layout_date.isoformat(),
+            user=getattr(request.user, "username", None) or None,
+            refresh=_with_latest_machines,
+        )
+    except layout_store.NotSaved:
+        return Response({"detail": "No layout is saved for this style and line.", "reason": "not_saved"}, status=404)
+    except layout_store.NoSuchStation:
+        return Response(
+            {"detail": "The saved layout has no such station — it was changed on another screen.", "reason": "station"},
+            status=409,
+        )
     return Response(saved)
 
 
