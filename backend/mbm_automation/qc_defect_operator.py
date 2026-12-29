@@ -69,6 +69,18 @@ def ensure_columns() -> list[str]:
 # ------------------------------------------------------------------ pure
 
 
+def _either(h: str, d: str, col: str) -> str:
+    """A text column taken from the defect row when QC tapped someone, else
+    from the save. The two tables need not share a collation (the save's is
+    utf8mb4_unicode_ci, the defect rows' the server default), and an IF()
+    over two collations has none — MAX() / comparisons on it then fail with
+    "Illegal mix of collations". CONVERT gives both sides the same one."""
+    return (
+        f"IF({h}.operator_id IS NULL, "
+        f"CONVERT({d}.{col} USING utf8mb4), CONVERT({h}.{col} USING utf8mb4))"
+    )
+
+
 def exprs(is_ready: bool, h: str = "h", d: str = "d") -> dict[str, str]:
     """SQL for "who made this defect" of a defect row ``h`` joined to its save
     ``d``: the tapped operator when there is one, else the save's guess.
@@ -83,9 +95,9 @@ def exprs(is_ready: bool, h: str = "h", d: str = "d") -> dict[str, str]:
             "marked": "0",
         }
     return {
-        "operator_id": f"IF({h}.operator_id IS NULL, {d}.operator_id, {h}.operator_id)",
+        "operator_id": _either(h, d, "operator_id"),
         "machin_id": f"IF({h}.operator_id IS NULL, {d}.machin_id, {h}.machin_id)",
-        "machin_code": f"IF({h}.operator_id IS NULL, {d}.machin_code, {h}.machin_code)",
+        "machin_code": _either(h, d, "machin_code"),
         "station_no": f"{h}.station_no",
         "process_name": f"{h}.process_name",
         "marked": f"({h}.operator_id IS NOT NULL)",
