@@ -44,9 +44,13 @@ def test_only_stations_with_a_device_become_rows():
     assert rows[1]["from_line"] == 4
 
 
-def test_a_device_named_on_two_stations_is_written_once():
+def test_a_device_given_to_a_second_station_stays_on_the_first():
     rows = layout_store.device_rows(_result(_slot(1, "S/N", "310013"), _slot(5, "S/N", "310013")))
-    assert [(r["slot_no"], r["machine_no"]) for r in rows] == [(5, "310013")]
+    assert [(r["slot_no"], r["machine_no"]) for r in rows] == [(1, "310013"), (5, "310013")]
+    # and both stations show it again when the layout is opened
+    result = _result(_slot(1, "S/N"), _slot(5, "S/N"), _slot(6, "S/N", "310020"))
+    out = layout_store.apply_devices(result, [_row(1, "310013"), _row(5, "310013")])
+    assert [o["machine_no"] for o in out["operators"]] == ["310013", "310013", None]
 
 
 def test_several_operations_of_a_station_are_joined():

@@ -14,7 +14,7 @@ import BarcodeCameraScanner from "../BarcodeCameraScanner";
  * props
  *   slot      the layout position ({slot_no, layout_id, machine_type, machine_no, operations})
  *   lineNo / floor   the line the layout is for
- *   usedBy    {machine no: station label} for machines already on a station
+ *   usedBy    {machine no: [station labels]} for machines already on a station
  *   onAssign(machine | null)   machine = {machine_no, machine_type, id, line_no, same_line, type_match}
  *   onClose()
  */
@@ -182,7 +182,8 @@ export default function IotAssignDialog({ slot, lineNo, floor, usedBy = {}, onAs
             <ul className="max-h-[38vh] divide-y divide-slate-100 overflow-y-auto rounded-xl border border-slate-200">
               {shown.map((m) => {
                 const current = String(slot.machine_no || "") === m.machine_no;
-                const on = usedBy[m.machine_no];
+                // the other stations this device already serves
+                const on = (usedBy[m.machine_no] || []).filter((st) => String(st) !== String(slot.layout_id ?? slot.slot_no));
                 return (
                   <li key={`${m.line_no}-${m.machine_no}`}>
                     <button
@@ -202,8 +203,8 @@ export default function IotAssignDialog({ slot, lineNo, floor, usedBy = {}, onAs
                         )}
                         {current ? (
                           <span className="rounded bg-teal-600 px-1.5 py-0.5 text-[10px] font-bold text-white">this station</span>
-                        ) : on != null ? (
-                          <span className="rounded bg-slate-200 px-1.5 py-0.5 text-[10px] font-bold text-slate-700" title={`Selecting it moves the device from station ${on} to this station`}>on St {on}</span>
+                        ) : on.length ? (
+                          <span className="rounded bg-slate-200 px-1.5 py-0.5 text-[10px] font-bold text-slate-700" title={`Already on station ${on.join(", ")} — selecting it adds this station; station ${on.join(", ")} keeps the device`}>on St {on.join(", ")}</span>
                         ) : null}
                       </span>
                     </button>

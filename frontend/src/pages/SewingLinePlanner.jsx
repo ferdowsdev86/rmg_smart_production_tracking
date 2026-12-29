@@ -33,8 +33,8 @@ const SHAPES = [
 // helper and iron positions need no machine
 const NO_MACHINE = /HELP|IRON/i;
 
-// the positions after one station got (or lost) its IoT device. A device
-// stands on one station only: taking it from another station frees that one.
+// the positions after one station got (or lost) its IoT device. Only that
+// station changes: a device given to a second station stays on the first.
 function withDevice(ops, slotNo, m) {
   const cleared = (o) => ({
     ...o,
@@ -59,7 +59,7 @@ function withDevice(ops, slotNo, m) {
         transfer: m.same_line === false ? { machine_no: m.machine_no, from_line: m.line_no } : null,
       };
     }
-    return m && String(o.machine_no || "") === m.machine_no ? cleared(o) : o;
+    return o;
   });
 }
 
@@ -271,7 +271,9 @@ export default function SewingLinePlanner() {
     if (!slot) return;
     if (machine ? String(slot.machine_no || "") === machine.machine_no : !slot.machine_no) return;
     const label = slot.layout_id ?? slot.slot_no;
-    const from = machine ? ops.find((o) => o.slot_no !== slotNo && String(o.machine_no || "") === machine.machine_no) : null;
+    const also = machine
+      ? ops.filter((o) => o.slot_no !== slotNo && String(o.machine_no || "") === machine.machine_no).map((o) => o.layout_id ?? o.slot_no)
+      : [];
     const nextOps = withDevice(ops, slotNo, machine);
     const next = {
       ...result,
@@ -283,7 +285,7 @@ export default function SewingLinePlanner() {
     };
     setResult(next);
     const note = machine
-      ? `Station ${label} → device ${machine.machine_no}${from ? ` (moved from station ${from.layout_id ?? from.slot_no})` : ""}`
+      ? `Station ${label} → device ${machine.machine_no}${also.length ? ` (also kept on station ${also.join(", ")})` : ""}`
       : `Station ${label}: device ${slot.machine_no} removed`;
     if (machine && !machine.type_match && !NO_MACHINE.test(slot.machine_type || ""))
       toast(`${machine.machine_no} is ${machine.machine_type || "of an unknown type"} — station ${label} asks for ${slot.machine_type}`, { icon: "⚠️" });
@@ -301,11 +303,11 @@ export default function SewingLinePlanner() {
     [operators]
   );
   const assignedCount = operators.filter((o) => o.machine_no).length;
-  // which station each device stands on now
+  // the stations each device stands on now (a device can serve several)
   const usedBy = useMemo(() => {
     const m = {};
     operators.forEach((o) => {
-      if (o.machine_no) m[String(o.machine_no)] = o.layout_id ?? o.slot_no;
+      if (o.machine_no) (m[String(o.machine_no)] ||= []).push(o.layout_id ?? o.slot_no);
     });
     return m;
   }, [operators]);
@@ -538,6 +540,7 @@ export default function SewingLinePlanner() {
                     operatorsLoading={operatorsQ.isFetching}
                     punchDate={punchDate}
                     onIot={setIotSlot}
+                usedBy={usedBy}
                   />
                 ))}
               </div>
@@ -551,6 +554,7 @@ export default function SewingLinePlanner() {
                 operatorsLoading={operatorsQ.isFetching}
                 punchDate={punchDate}
                 onIot={setIotSlot}
+                usedBy={usedBy}
                 stack={stack}
               />
             )}
@@ -638,7 +642,7 @@ const SKILL_STYLE = {
   red: { bar: "#ef4444", chip: "bg-rose-500", soft: "bg-rose-50 text-rose-600", label: "No skill" },
 };
 
-function LayoutColumn({ slots, color, typeOrder, operatorBySlot, operatorsLoading, punchDate, onIot, stack = false }) {
+function LayoutColumn({ slots, color, typeOrder, operatorBySlot, operatorsLoading, punchDate, onIot, usedBy, stack = false }) {
   return (
     <div className={`min-w-0 ${stack ? "" : "px-3"}`}>
       {stack ? null : (
@@ -661,6 +665,7 @@ function LayoutColumn({ slots, color, typeOrder, operatorBySlot, operatorsLoadin
             operatorsLoading={operatorsLoading}
             punchDate={punchDate}
             onIot={onIot}
+            usedBy={usedBy}
             stack={stack}
           />
         ))}
@@ -670,7 +675,7 @@ function LayoutColumn({ slots, color, typeOrder, operatorBySlot, operatorsLoadin
   );
 }
 
-function StationRow({ op, color, operator, operatorsLoading, punchDate, zebra, onIot, stack }) {
+function StationRow({ op, color, operator, operatorsLoading, punchDate, zebra, onIot, usedBy, stack }) {
   const shared = op.operator_count > 1;
   const isHelper = /HELP/i.test(op.machine_type || "");
   const rowBg = op.is_bottleneck ? "bg-rose-50" : zebra ? "bg-slate-50/60" : "bg-white";
@@ -715,7 +720,7 @@ function StationRow({ op, color, operator, operatorsLoading, punchDate, zebra, o
 
       {/* IoT device of the station: scan it or pick it from the list */}
       <div className={stack ? "col-start-1 row-start-2" : ""}>
-        <IotCell op={op} isHelper={NO_MACHINE.test(op.machine_type || "")} onClick={() => onIot?.(op.slot_no)} tall={stack} />
+        <IotCell op={op} isHelper={NO_MACHINE.test(op.machine_type || "")} onClick={() => onIot?.(op.slot_no)} tall={stack} usedBy={usedBy} />
       </div>
 
       {/* SMV(s) — beside each operation name when the station takes two lines */}
@@ -815,8 +820,10 @@ function AssignNote({ summary: sm }) {
 
 // The station's IoT device (the machine number the device reports under) with
 // the scan button: tap to scan the machine's QR label or pick from the list.
-function IotCell({ op, isHelper, onClick, tall }) {
+function IotCell({ op, isHelper, onClick, tall, usedBy }) {
   const label = op.layout_id ?? op.slot_no;
+  // the other stations that have the same device
+  const also = op.machine_no ? (usedBy?.[String(op.machine_no)] || []).filter((st) => String(st) !== String(label)) : [];
   const base =
     `flex ${tall ? "h-10" : "h-8"} w-full items-center justify-center gap-1.5 rounded-lg border px-1.5 text-xs font-bold tabular-nums transition focus:outline-none focus:ring-2 focus:ring-teal-300`;
   if (op.machine_no) {
@@ -836,6 +843,11 @@ function IotCell({ op, isHelper, onClick, tall }) {
         {off || op.transfer ? (
           <span className="truncate text-center text-[9px] font-semibold leading-tight text-amber-700">
             {op.transfer ? `from line ${op.transfer.from_line}` : `${op.machine_actual_type || "other type"} ≠ ${op.machine_type}`}
+          </span>
+        ) : null}
+        {also.length ? (
+          <span className="truncate text-center text-[9px] font-semibold leading-tight text-slate-500" title={`Device ${op.machine_no} is also on station ${also.join(", ")}`}>
+            also St {also.join(", ")}
           </span>
         ) : null}
       </div>
