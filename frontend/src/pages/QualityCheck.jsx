@@ -481,6 +481,11 @@ export default function QualityCheck() {
   // null = unknown yet; false = no usable camera (device w/o camera, blocked,
   // or insecure origin) -> barcode-gun / manual typing mode only.
   const [cameraOk, setCameraOk] = useState(null);
+  // why it is not usable: "denied" | "insecure" | "missing"
+  const [cameraWhy, setCameraWhy] = useState(null);
+  // the scanner opened on purpose although the camera is not usable — it
+  // then shows how to allow the camera, and reads the code from a photo
+  const [cameraHelp, setCameraHelp] = useState(false);
   const inputRef = useRef(null);
 
   useEffect(() => {
@@ -493,6 +498,7 @@ export default function QualityCheck() {
         window.location.hostname === "127.0.0.1";
       if (!secure || !navigator.mediaDevices || !navigator.mediaDevices.enumerateDevices) {
         setCameraOk(false);
+        if (!secure) setCameraWhy("insecure");
         return () => { alive = false; };
       }
       navigator.mediaDevices
@@ -709,6 +715,7 @@ export default function QualityCheck() {
     if (!code) return;
     setBarcodeInput(code);
     setCameraOpen(false);
+    setCameraHelp(false);
     setBarcode(code);
   }
 
@@ -813,18 +820,41 @@ export default function QualityCheck() {
           </button>
         </div>
         <BarcodeCameraScanner
-          open={cameraOpen && cameraOk !== false}
+          open={cameraHelp || (cameraOpen && cameraOk !== false)}
           onDecode={handleCameraDecode}
-          onClose={() => setCameraOpen(false)}
-          onUnavailable={() => {
+          onClose={() => {
+            setCameraOpen(false);
+            setCameraHelp(false);
+          }}
+          onReady={() => {
+            setCameraOk(true);
+            setCameraWhy(null);
+          }}
+          onUnavailable={(why) => {
             setCameraOk(false);
+            setCameraWhy(why || null);
             setCameraOpen(false);
           }}
         />
         {cameraOk === false ? (
-          <div className="mt-2 text-[11.5px] font-medium text-slate-400">
-            📷 Camera not available on this device — scan with a barcode/QR
-            scanner gun or type the code and press Lookup.
+          <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11.5px] font-medium text-slate-400">
+            <span>
+              {cameraWhy === "denied"
+                ? "📷 The camera is blocked in this browser"
+                : cameraWhy === "insecure"
+                  ? "📷 The live camera needs the HTTPS address"
+                  : "📷 Camera not available on this device"}{" "}
+              — scan with a barcode/QR scanner gun or type the code and press Lookup.
+            </span>
+            {(cameraWhy === "denied" || cameraWhy === "insecure") && !cameraHelp ? (
+              <button
+                type="button"
+                onClick={() => setCameraHelp(true)}
+                className="rounded-md border border-slate-300 bg-white px-2 py-1 font-semibold text-slate-600 hover:bg-slate-50"
+              >
+                {cameraWhy === "denied" ? "Allow the camera / take a photo" : "Scan from a photo"}
+              </button>
+            ) : null}
           </div>
         ) : null}
       </form>
