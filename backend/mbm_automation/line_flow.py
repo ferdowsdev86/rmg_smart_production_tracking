@@ -214,6 +214,21 @@ def _norm_style(text) -> str:
     return "".join(ch for ch in str(text or "").upper() if ch.isalnum())
 
 
+def _same_style(saved, running_styles) -> bool:
+    """Is a saved / bulletin style one of the styles the line is running —
+    also under another spelling of the ERP or as another colour of it?"""
+    from mbm_automation.style_names import style_match
+
+    key = _norm_style(saved)
+    if not key:
+        return False
+    for style in running_styles:
+        r = _norm_style(style)
+        if r and (key in r or r in key or style_match(style, saved)):
+            return True
+    return False
+
+
 def _layout_candidates(floor: int, line_no: int) -> list[dict]:
     from line_planner import layout_store
 
@@ -250,10 +265,8 @@ def _pick_layout(floor, line_no, on_date, obm_id, running_styles, candidates) ->
     if obm_id:
         chosen, how = int(obm_id), "selected"
     else:
-        running = [_norm_style(s) for s in running_styles if s]
         for c in candidates:
-            key = _norm_style(c["style_no"])
-            if key and any(key in r or r in key for r in running):
+            if _same_style(c["style_no"], running_styles):
                 chosen, how = c["obm_id"], "running style"
                 break
     if not chosen:
@@ -1208,10 +1221,9 @@ def build_line_flow(
         from line_planner import erp_data
 
         found = None
-        running = [_norm_style(x) for x in (target["styles"] or [target["style"]]) if x]
+        running = [x for x in (target["styles"] or [target["style"]]) if x]
         for ob in erp_data.list_styles():
-            key = _norm_style(ob.get("stl_no"))
-            if str(ob.get("line_id")) == str(line_no) and key and any(key in r or r in key for r in running):
+            if str(ob.get("line_id")) == str(line_no) and _same_style(ob.get("stl_no"), running):
                 found = {
                     "obm_id": ob.get("obm_id"), "style_no": ob.get("stl_no") or "",
                     "buyer_name": ob.get("buyer_name") or "",

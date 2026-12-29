@@ -4,7 +4,7 @@ import { ArrowDown, ArrowUp, Check, ChevronDown, ClipboardCheck, ExternalLink, F
 
 import { resolveHrPhotoUrl } from "../../lib/hrPhoto";
 import { DASH } from "./config";
-import { hhmm, minutesSince, sameStyle, stationStyles, stationView } from "./derive";
+import { hhmm, minutesSince, sameStyle, stationStyles, stationView, styleLabel } from "./derive";
 import { Panel, STATUS_PILL, fmt } from "./ui";
 
 /* cell background by % of this machine's hourly target */
@@ -44,7 +44,7 @@ function effTitle(m) {
   if (m.eff == null) {
     const s = (L.styles || [])[0];
     if (!m.total) return "No output yet";
-    return `Cannot be valued: ${WHY_NOT[s?.reason] || "no process SMV"}${s ? ` (${s.style})` : ""}`;
+    return `Cannot be valued: ${WHY_NOT[s?.reason] || "no process SMV"}${s ? ` (${styleLabel(s)})` : ""}`;
   }
   const basis = L.worked_basis === "punch" ? "punch" : "clock, no punch";
   const parts = [`Earned ${L.earned_min} min (pcs × process SMV) ÷ worked ${L.valued_min} min (${basis}) = ${m.eff}%`];
@@ -57,15 +57,15 @@ function effTitle(m) {
 function ProcessLine({ row, showStyle, showStation = true }) {
   const ops = row.operations || [];
   const title = row.mapped
-    ? `${row.style} · station ${row.station_no ?? "—"} · ${ops.map((o) => `${o.name} (SMV ${smv2(o.smv)})`).join(" + ")} · target ${Math.round(row.target_per_hour)}/hr${row.pcs ? ` · ${row.pcs} pcs` : ""}`
-    : `${row.style} · ${row.pcs} pcs · ${WHY_NOT[row.reason] || ""}`;
+    ? `${styleLabel(row)} · station ${row.station_no ?? "—"} · ${ops.map((o) => `${o.name} (SMV ${smv2(o.smv)})`).join(" + ")} · target ${Math.round(row.target_per_hour)}/hr${row.pcs ? ` · ${row.pcs} pcs` : ""}`
+    : `${styleLabel(row)} · ${row.pcs} pcs · ${WHY_NOT[row.reason] || ""}`;
   const dot = row.current ? <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-blue-500" title="Sewing this style now" /> : <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-slate-200" />;
   const nameW = showStyle ? "max-w-[130px] md:max-w-[150px]" : "min-w-0";
   if (!row.mapped) {
     return (
       <div className="flex items-center gap-1 whitespace-nowrap text-[10px] leading-tight" title={title}>
         {dot}
-        {showStyle ? <span className="hidden max-w-[104px] truncate font-semibold text-slate-500 md:inline">{row.style}</span> : null}
+        {showStyle ? <span className="hidden max-w-[104px] truncate font-semibold text-slate-500 md:inline">{styleLabel(row)}</span> : null}
         <span className="max-w-[190px] truncate italic text-amber-700">{row.reason === "no_layout" ? "no layout saved" : "not in line layout"}</span>
         {showStyle && row.pcs ? <span className="hidden tabular-nums text-slate-400 md:inline">{row.pcs} pcs</span> : null}
       </div>
@@ -76,7 +76,7 @@ function ProcessLine({ row, showStyle, showStation = true }) {
       {(ops.length ? ops : [{ name: "—", smv: row.smv }]).map((o, i) => (
         <div key={i} className="flex min-w-0 items-center gap-1 whitespace-nowrap text-[10.5px] leading-tight">
           {i === 0 ? dot : <span className="h-1.5 w-1.5 shrink-0" />}
-          {i === 0 && showStyle ? <span className="hidden max-w-[104px] truncate font-semibold text-slate-500 md:inline">{row.style}</span> : null}
+          {i === 0 && showStyle ? <span className="hidden max-w-[104px] truncate font-semibold text-slate-500 md:inline">{styleLabel(row)}</span> : null}
           {i === 0 && showStation && row.station_no != null ? <span className="font-bold tabular-nums text-slate-500">St {row.station_no}</span> : null}
           <span className={`truncate font-semibold text-indigo-800 ${nameW}`}>{o.name || "—"}</span>
           <span className="shrink-0 rounded bg-indigo-50 px-1 font-bold tabular-nums text-indigo-700">SMV {smv2(o.smv)}</span>
@@ -638,7 +638,7 @@ function RowDetails({ pp, info, live = false, otherStyles = [] }) {
           {otherStyles.map((r) => (
             <div key={r.style} className="flex min-w-0 items-center gap-1 whitespace-nowrap text-[10px] leading-tight" title={r.mapped ? (r.operations || []).map((o) => `${o.name} (SMV ${smv2(o.smv)})`).join(" + ") : WHY_NOT[r.reason] || ""}>
               <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${r.current ? "bg-blue-500" : "bg-slate-300"}`} title={r.current ? "Sewing this style now" : undefined} />
-              <span className="min-w-0 truncate font-semibold text-slate-700">{r.style}</span>
+              <span className="min-w-0 truncate font-semibold text-slate-700">{styleLabel(r)}</span>
               {r.mapped ? null : <span className="shrink-0 italic text-amber-700">{r.reason === "no_layout" ? "no layout saved" : "not in line layout"}</span>}
               <span className="ml-auto shrink-0 font-bold tabular-nums text-slate-700">{fmt(r.pcs || 0)} pcs</span>
             </div>
@@ -888,7 +888,9 @@ export default function MachineHeatmap({ D, shift, mach, staff, people, peopleLo
   const footEff = byStation
     ? footWorked > 0 ? Math.round((valued.reduce((a, i) => a + i.n.earned, 0) / footWorked) * 1000) / 10 : null
     : summary?.eff_pct ?? null;
-  const viewLabel = view.style || "the style shown";
+  // the style shown, by the name its bundles carry
+  const viewTab = view.style ? styleTabs.find((x) => sameStyle(x.style, view.style)) : null;
+  const viewLabel = styleLabel(viewTab) || view.style || "the style shown";
 
   return (
     <Panel
@@ -993,8 +995,10 @@ export default function MachineHeatmap({ D, shift, mach, staff, people, peopleLo
               : st.has_layout
                 ? "bg-indigo-50 text-indigo-900 ring-indigo-100 hover:ring-indigo-400"
                 : "bg-amber-50 text-amber-900 ring-amber-200 hover:ring-amber-400";
+            // the layout was saved under another name of the same garment
+            const viaOther = st.has_layout && st.sewn_as?.length ? st.style : null;
             const tip = st.has_layout
-              ? `${st.mapped_machines} of the ${st.machines} machines that sewed this style are placed in its line layout — the others have no process SMV`
+              ? `${st.mapped_machines} of the ${st.machines} machines that sewed this style are placed in its line layout — the others have no process SMV${viaOther ? ` · valued with the layout saved for ${viaOther}${st.match === "colour" ? " — the same article in another colour" : " — the same style under another name"}` : ""}`
               : "No line layout saved for this style — save one to get process SMV, target and efficiency";
             return (
               <span key={st.style} className={`inline-flex items-stretch overflow-hidden rounded-md ring-1 ${tone}`}>
@@ -1008,9 +1012,9 @@ export default function MachineHeatmap({ D, shift, mach, staff, people, peopleLo
                   className="inline-flex items-center gap-1.5 px-2 py-0.5"
                   title={`${tip} · click to list ${st.has_layout ? "the stations of this style" : "the machines that sewed it"}`}
                 >
-                  <span className="font-bold">{st.style}</span>
+                  <span className="font-bold">{styleLabel(st)}</span>
                   <span className="tabular-nums">{fmt(st.pcs)} pcs</span>
-                  <span className="font-semibold">{st.has_layout ? `layout · ${st.mapped_machines}/${st.machines} machines` : "no layout saved"}</span>
+                  <span className="font-semibold">{st.has_layout ? `${viaOther && st.match === "colour" ? "layout of another colour" : "layout"} · ${st.mapped_machines}/${st.machines} machines` : "no layout saved"}</span>
                 </button>
                 {st.obm_id ? (
                   <Link to={`/line-layout?style=${st.obm_id}`} className={`inline-flex items-center border-l px-1 ${on ? "border-indigo-400 hover:bg-indigo-700" : st.has_layout ? "border-indigo-200 hover:bg-white" : "border-amber-300 hover:bg-white"}`} title="Open the line layout of this style" aria-label={`Open the line layout of ${st.style}`}>
@@ -1087,6 +1091,11 @@ export default function MachineHeatmap({ D, shift, mach, staff, people, peopleLo
                       <span className="sticky left-2 inline-flex flex-wrap items-center gap-x-2 text-[10.5px] font-bold text-indigo-900">
                         <span className="uppercase tracking-wide">Stations of the line layout</span>
                         <span>{item.plan.style}</span>
+                        {item.plan.sewn_as?.length ? (
+                          <span className="rounded bg-white px-1.5 font-semibold text-indigo-700 ring-1 ring-indigo-200" title="The bundles carry this style name; the layout was saved for the style named before it — the same garment under another name or colour">
+                            sewn as {item.plan.sewn_as.join(", ")}
+                          </span>
+                        ) : null}
                         <span className="font-semibold tabular-nums text-indigo-700">{st.length} stations · target {Math.round(item.plan.target_per_hour)}/hr{empty ? ` · ${empty} without a machine` : ""}</span>
                       </span>
                     </td>
@@ -1188,7 +1197,7 @@ export default function MachineHeatmap({ D, shift, mach, staff, people, peopleLo
                   ? { label: "Other style", cls: "bg-slate-100 text-slate-600" }
                   : STATUS_PILL[m.status] || STATUS_PILL.running;
               const action = elsewhere
-                ? `${n.others[0]?.style || "Another style"} · ${fmt(n.otherPcs)} pcs`
+                ? `${styleLabel(n.others[0]) || "Another style"} · ${fmt(n.otherPcs)} pcs`
                 : !inactive
                 ? m.action
                 : staffRows.length
@@ -1230,7 +1239,7 @@ export default function MachineHeatmap({ D, shift, mach, staff, people, peopleLo
                   type="button"
                   onClick={canOpen ? () => toggleRow(rowKey) : open}
                   className={`hidden shrink-0 items-center gap-1 whitespace-nowrap rounded px-1 text-[9px] font-bold leading-[12px] ring-1 md:inline-flex ${otherStyles.every((r) => r.mapped) ? "bg-slate-100 text-slate-600 ring-slate-200" : "bg-amber-50 text-amber-800 ring-amber-200"}`}
-                  title={`Also sewed on this machine:\n${otherStyles.map((r) => `${r.style} · ${fmt(r.pcs || 0)} pcs${r.mapped ? "" : ` · ${WHY_NOT[r.reason] || "no process SMV"}`}${r.current ? " · sewing it now" : ""}`).join("\n")}`}
+                  title={`Also sewed on this machine:\n${otherStyles.map((r) => `${styleLabel(r)} · ${fmt(r.pcs || 0)} pcs${r.mapped ? "" : ` · ${WHY_NOT[r.reason] || "no process SMV"}`}${r.current ? " · sewing it now" : ""}`).join("\n")}`}
                 >
                   <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${otherStyles.some((r) => r.current) ? "bg-blue-500" : "bg-slate-300"}`} />
                   +{otherStyles.length} style{otherStyles.length > 1 ? "s" : ""}
@@ -1454,7 +1463,7 @@ function MachineDrawer({ drawer, D, onClose, hours, staffRows = [], staffLoaded 
               {m.layout.styles.map((row) => (
                 <li key={row.style} className={`rounded-lg px-2.5 py-1.5 ${row.mapped ? "bg-indigo-50/70" : "bg-amber-50"}`}>
                   <div className="flex items-center justify-between gap-2">
-                    <span className="truncate font-semibold text-slate-800">{row.style}</span>
+                    <span className="truncate font-semibold text-slate-800">{styleLabel(row)}</span>
                     <span className="flex shrink-0 items-center gap-1">
                       {row.current ? <span className="rounded-full bg-blue-100 px-1.5 text-[10px] font-bold text-blue-700">NOW</span> : null}
                       <span className="text-[11px] font-bold tabular-nums text-slate-700">{row.pcs} pcs</span>
