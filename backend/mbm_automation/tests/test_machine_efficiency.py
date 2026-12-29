@@ -193,6 +193,21 @@ def test_station_plan_lists_every_station_in_line_order():
     assert [s["machine_no"] for s in stations] == [None, 310001, 310005]
     assert stations[0]["operations"] == [{"name": "Back rise join", "smv": 0.45}]
     assert stations[1]["target_per_hour"] == 48.0
+    # every style sewn today that has a layout gets a plan, the default first
+    both = me.station_plans(
+        index=index, machines=machines, per_machine=per_machine,
+        line_last_style={LINE: "192820394 0035 301"},
+    )
+    assert [(p["style"], p["default"], p["pcs"]) for p in both] == [
+        ("192820394 0035 301", True, 5),
+        ("621050001 P057 907", False, 50),
+    ]
+    # a layout of a style that is neither sewn today nor the default is left out
+    only = me.station_plans(
+        index=index, machines={310005: LINE},
+        per_machine={"310005": per_machine["310005"]},
+    )
+    assert [(p["style"], p["default"]) for p in only] == [("621050001 P057 907", True)]
     # a line without any saved layout has no plan
     assert me.station_plans(index={}, machines=machines, per_machine=per_machine) == []
 

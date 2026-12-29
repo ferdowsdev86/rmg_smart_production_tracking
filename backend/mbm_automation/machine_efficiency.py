@@ -323,12 +323,14 @@ def station_plans(
     per_machine: dict[str, dict],
     line_last_style: dict[tuple[int, int], str] | None = None,
 ) -> list[dict]:
-    """The line layout each line is listed by — one per line that has one.
+    """The line layouts each line can be listed by — per line, the layout of
+    every style it sewed today that has one, the ``default`` one first.
 
-    The layout of the style the line sews NOW; when that style has none,
-    the layout of the style with the most pieces today; else the newest
-    layout saved for the line. ``stations`` are all its positions in line
-    order with their process(es), SMV, hour target and machine (or None).
+    The default is the layout of the style the line sews NOW; when that
+    style has none, the layout of the style with the most pieces today;
+    else the newest layout saved for the line. ``stations`` are all the
+    positions of a layout in line order with their process(es), SMV, hour
+    target and machine (or None); ``pcs`` = pieces of the style today.
     """
     line_last_style = line_last_style or {}
     pcs: dict[tuple[int, int, str], int] = {}
@@ -343,25 +345,30 @@ def station_plans(
         if not layouts:
             continue
         now = style_key(line_last_style.get(line_key))
-        if now in layouts:
-            skey = now
-        else:
-            sewn = [k for k in layouts if pcs.get((*line_key, k), 0) > 0]
-            if sewn:
-                skey = max(sewn, key=lambda k: pcs[(*line_key, k)])
-            else:
-                skey = max(layouts, key=lambda k: layouts[k]["updated_at"])
-        entry = layouts[skey]
-        plans.append(
-            {
-                "floor": line_key[0],
-                "line": line_key[1],
-                "style": entry["style_no"],
-                "obm_id": entry["obm_id"],
-                "target_per_hour": entry["target_per_hour"],
-                "stations": entry["slots"],
-            }
+        sewn = sorted(
+            (k for k in layouts if pcs.get((*line_key, k), 0) > 0),
+            key=lambda k: (-pcs[(*line_key, k)], k),
         )
+        if now in layouts:
+            lead = now
+        elif sewn:
+            lead = sewn[0]
+        else:
+            lead = max(layouts, key=lambda k: layouts[k]["updated_at"])
+        for skey in [lead, *(k for k in sewn if k != lead)]:
+            entry = layouts[skey]
+            plans.append(
+                {
+                    "floor": line_key[0],
+                    "line": line_key[1],
+                    "style": entry["style_no"],
+                    "obm_id": entry["obm_id"],
+                    "target_per_hour": entry["target_per_hour"],
+                    "default": skey == lead,
+                    "pcs": pcs.get((*line_key, skey), 0),
+                    "stations": entry["slots"],
+                }
+            )
     return plans
 
 

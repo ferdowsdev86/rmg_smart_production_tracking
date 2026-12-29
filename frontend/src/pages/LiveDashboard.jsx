@@ -14,6 +14,8 @@ import {
   deriveMachines,
   deriveRates,
   deriveShift,
+  plansKeyOf,
+  stationView,
 } from "../components/livedash/derive";
 import HealthHero from "../components/livedash/HealthHero";
 import KpiCards from "../components/livedash/KpiCards";
@@ -48,6 +50,8 @@ export default function LiveDashboard() {
   const chartRef = useRef(null);
   const dataAtRef = useRef(Date.now());
   const [agoS, setAgoS] = useState(0);
+  // the style the station table shows (null = each line's default layout)
+  const [stationStyle, setStationStyle] = useState(null);
 
   // keep date+view in the URL (shareable link)
   useEffect(() => {
@@ -111,18 +115,18 @@ export default function LiveDashboard() {
 
   // per layout station: who the bulletin assigns, who works there, and
   // whether each has the skill (HR + skill matrix — slow, so refreshed rarely)
-  const plansKey = (D?.line_station_plans || [])
-    .filter((p) => p.obm_id)
-    .map((p) => `${p.floor}:${p.line}:${p.obm_id}`)
-    .join(",");
+  // — for the layout(s) of the style the station table is showing
+  const plansKey = plansKeyOf(stationView(D, stationStyle).plans);
   const peopleQ = useQuery({
     queryKey: ["dash-people", date, plansKey, punchKey],
-    queryFn: () => api.get("/automation/floor_overview_people/", { params: { date, plans: plansKey } }).then((r) => r.data),
+    queryFn: () => api.get("/automation/floor_overview_people/", { params: { date, plans: plansKey } }).then((r) => ({ ...r.data, plansKey })),
     enabled: !!token && !!D,
     refetchInterval: 120_000,
     staleTime: 60_000,
     placeholderData: keepPreviousData,
   });
+  // while another style's people are loading, the old ones are not shown
+  const peopleFresh = peopleQ.data?.plansKey === plansKey;
 
   // defect-type breakdown (existing drill endpoint)
   const defTypesQ = useQuery({
@@ -256,7 +260,7 @@ export default function LiveDashboard() {
       ) : null}
 
       {!tv || tvPane === 1 ? (
-        <MachineHeatmap D={D} shift={shift} mach={mach} staff={staffQ.data} people={peopleQ.data} peopleLoading={peopleQ.isLoading} compactDefault={tv || view === "floor"} />
+        <MachineHeatmap D={D} shift={shift} mach={mach} staff={staffQ.data} people={peopleFresh ? peopleQ.data : null} peopleLoading={peopleQ.isLoading || (!peopleFresh && peopleQ.isFetching)} styleSel={stationStyle} onStyleSel={setStationStyle} compactDefault={tv || view === "floor"} />
       ) : null}
 
       {showMgmt ? (
