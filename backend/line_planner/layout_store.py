@@ -1,29 +1,37 @@
 """Persist saved line layouts in the default DB (smartfinishinfloor).
 
-Two tables:
+Three tables:
   * ``mastar_line_layout`` — the master (current) layout, one row per
     style(OB)+line+floor. Re-saving the same style+line updates this row.
   * ``child_line_layout``  — a date-wise snapshot written every time the layout
     is saved/changed, one row per master+date (re-saving the same date replaces
     it), so the layout keeps a per-day history.
+  * ``line_layout_iot_device`` — the IoT device (machine) of every station of
+    the current layout, one row per master+station. Saving the layout rewrites
+    the rows, so a station always carries the device it was given last; a
+    station that lost its device loses its row.
 
 The whole planner ``result`` (inputs, summary, operator slots with machine
 assignments) is stored as JSON in ``layout_json``; a few columns are pulled out
-for querying/listing. Tables are created with raw DDL because this venv's
-MySQL driver blocks Django migrations.
+for querying/listing. The device table is what the current layout is shown
+with: its rows are laid over the JSON when the layout is read. Tables are
+created with raw DDL because this venv's MySQL driver blocks Django migrations.
 """
 
 from __future__ import annotations
 
 import json
 
-from django.db import connections
+from django.db import connections, transaction
 from django.utils import timezone
+
+from line_planner import machine_types
 
 _CONN = "default"
 
 MASTER_TABLE = "mastar_line_layout"
 CHILD_TABLE = "child_line_layout"
+DEVICE_TABLE = "line_layout_iot_device"
 
 _CREATE_MASTER = f"""
 CREATE TABLE IF NOT EXISTS {MASTER_TABLE} (
@@ -76,11 +84,47 @@ CREATE TABLE IF NOT EXISTS {CHILD_TABLE} (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
 """
 
+_CREATE_DEVICE = f"""
+CREATE TABLE IF NOT EXISTS {DEVICE_TABLE} (
+  id BIGINT AUTO_INCREMENT PRIMARY KEY,
+  master_id BIGINT NOT NULL,
+  obm_id INT NOT NULL,
+  line_no INT NOT NULL DEFAULT 0,
+  floor INT NOT NULL DEFAULT 0,
+  slot_no INT NOT NULL,
+  layout_id INT NULL,
+  station_no INT NULL,
+  station_type VARCHAR(60) NULL,
+  operation VARCHAR(255) NULL,
+  machine_no VARCHAR(40) NOT NULL,
+  machine_id BIGINT NULL,
+  machine_type VARCHAR(60) NULL,
+  type_match VARCHAR(20) NULL,
+  from_line INT NULL,
+  updated_by VARCHAR(120) NULL,
+  created_at DATETIME NULL,
+  updated_at DATETIME NULL,
+  UNIQUE KEY uq_station (master_id, slot_no),
+  KEY idx_device_machine (machine_no),
+  KEY idx_device_line (line_no, floor)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+"""
+
+
+_tables_ready = False
+
 
 def ensure_tables() -> None:
+    """Create the tables once per process. (In MySQL a CREATE TABLE commits
+    the transaction it runs in, so it must not run on every read.)"""
+    global _tables_ready
+    if _tables_ready:
+        return
     with connections[_CONN].cursor() as cur:
         cur.execute(_CREATE_MASTER)
         cur.execute(_CREATE_CHILD)
+        cur.execute(_CREATE_DEVICE)
+    _tables_ready = True
 
 
 def _rows(sql, params=None):
@@ -114,7 +158,8 @@ def _summary_cols(result: dict) -> dict:
 
 
 def save_layout(result: dict, *, layout_date: str, user: str | None = None) -> dict:
-    """Upsert the master layout and write/replace the date-wise child snapshot."""
+    """Upsert the master layout, write/replace the date-wise child snapshot
+    and rewrite the IoT device of every station — all or nothing."""
     ensure_tables()
     cols = _summary_cols(result)
     if not cols["obm_id"]:
@@ -123,7 +168,7 @@ def save_layout(result: dict, *, layout_date: str, user: str | None = None) -> d
     now = timezone.now()
     conn = connections[_CONN]
 
-    with conn.cursor() as cur:
+    with transaction.atomic(using=_CONN), conn.cursor() as cur:
         # --- master (one per obm_id+line+floor) -----------------------------
         cur.execute(
             f"""
@@ -180,13 +225,216 @@ def save_layout(result: dict, *, layout_date: str, user: str | None = None) -> d
             ],
         )
 
-    return {"master_id": master_id, "layout_date": layout_date, "saved_at": now.isoformat()}
+        # --- IoT device of each station (current layout) ---------------------
+        devices = _save_devices(cur, master_id, cols, result, user, now)
+
+    return {"master_id": master_id, "layout_date": layout_date, "saved_at": now.isoformat(), "devices": devices}
+
+
+
+# ---------------------------------------------------------------- IoT devices
+
+def _int(v):
+    try:
+        return int(v)
+    except (TypeError, ValueError):
+        return None
+
+
+def _slots(result: dict) -> tuple[str, list]:
+    key = "operators" if result.get("operators") else "stations"
+    return key, list(result.get(key) or [])
+
+
+def device_rows(result: dict) -> list[dict]:
+    """The stations of a planner result that have an IoT device, as the rows
+    of ``line_layout_iot_device``. A device stands on one station only: when
+    it is named twice the later station keeps it."""
+    _, slots = _slots(result or {})
+    by_machine: dict[str, dict] = {}
+    for o in slots:
+        machine_no = str(o.get("machine_no") or "").strip()
+        slot_no = _int(o.get("slot_no"))
+        if not machine_no or slot_no is None:
+            continue
+        names = [str(op.get("operation_name") or "").strip() for op in (o.get("operations") or [])]
+        operation = " + ".join(n for n in names if n) or str(o.get("operation_name") or "").strip()
+        by_machine[machine_no] = {
+            "slot_no": slot_no,
+            "layout_id": _int(o.get("layout_id")),
+            "station_no": _int(o.get("station_no")),
+            "station_type": str(o.get("machine_type") or "").strip()[:60] or None,
+            "operation": operation[:255] or None,
+            "machine_no": machine_no[:40],
+            "machine_id": _int(o.get("machine_id")),
+            "machine_type": str(o.get("machine_actual_type") or "").strip()[:60] or None,
+            "type_match": str(o.get("type_match") or "")[:20] or None,
+            "from_line": _int((o.get("transfer") or {}).get("from_line")),
+        }
+    return sorted(by_machine.values(), key=lambda r: r["slot_no"])
+
+
+def _save_devices(cur, master_id: int, cols: dict, result: dict, user, now) -> int:
+    """Make the device rows of a layout match the planner result: a station's
+    row is updated in place (who and when change only with the device), a new
+    station gets a row, a station that lost its device loses its row."""
+    rows = device_rows(result)
+    cur.execute(f"SELECT slot_no, machine_no FROM {DEVICE_TABLE} WHERE master_id=%s", [master_id])
+    have = {int(slot): str(machine) for slot, machine in cur.fetchall()}
+    gone = sorted(set(have) - {r["slot_no"] for r in rows})
+    if gone:
+        marks = ", ".join(["%s"] * len(gone))
+        cur.execute(f"DELETE FROM {DEVICE_TABLE} WHERE master_id=%s AND slot_no IN ({marks})", [master_id, *gone])
+    for r in rows:
+        facts = [
+            cols["obm_id"], cols["line_no"], cols["floor"], r["layout_id"], r["station_no"],
+            r["station_type"], r["operation"], r["machine_no"], r["machine_id"],
+            r["machine_type"], r["type_match"], r["from_line"],
+        ]
+        if r["slot_no"] not in have:
+            cur.execute(
+                f"""
+                INSERT INTO {DEVICE_TABLE}
+                  (obm_id, line_no, floor, layout_id, station_no, station_type, operation,
+                   machine_no, machine_id, machine_type, type_match, from_line,
+                   master_id, slot_no, updated_by, created_at, updated_at)
+                VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+                """,
+                [*facts, master_id, r["slot_no"], user, now, now],
+            )
+            continue
+        stamp, stamped = "", []
+        if have[r["slot_no"]] != r["machine_no"]:
+            stamp, stamped = ", updated_by=%s, updated_at=%s", [user, now]
+        cur.execute(
+            f"""
+            UPDATE {DEVICE_TABLE} SET
+              obm_id=%s, line_no=%s, floor=%s, layout_id=%s, station_no=%s, station_type=%s,
+              operation=%s, machine_no=%s, machine_id=%s, machine_type=%s, type_match=%s,
+              from_line=%s{stamp}
+            WHERE master_id=%s AND slot_no=%s
+            """,
+            [*facts, *stamped, master_id, r["slot_no"]],
+        )
+    return len(rows)
+
+
+def devices_of(master_ids) -> dict[int, list[dict]]:
+    """The saved device rows of these layouts, per master id."""
+    ids = sorted({int(i) for i in master_ids if i is not None})
+    if not ids:
+        return {}
+    marks = ", ".join(["%s"] * len(ids))
+    out: dict[int, list[dict]] = {}
+    for r in _rows(f"SELECT * FROM {DEVICE_TABLE} WHERE master_id IN ({marks}) ORDER BY slot_no", ids):
+        out.setdefault(int(r["master_id"]), []).append(r)
+    return out
+
+
+def apply_devices(result, rows) -> dict:
+    """Lay the saved device rows over a planner result: every station shows
+    the device its row names, a station without a row shows none. A layout
+    with no rows at all is returned as it is (it was saved before the device
+    table existed). Returns a new dict when anything differs."""
+    if not rows or not isinstance(result, dict):
+        return result
+    by_slot = {int(r["slot_no"]): r for r in rows}
+    key, slots = _slots(result)
+    out, changed = [], False
+    for o in slots:
+        r = by_slot.get(_int(o.get("slot_no")))
+        have = str(o.get("machine_no") or "")
+        if r and (str(r["machine_no"]) != have or _int(o.get("machine_id")) != _int(r.get("machine_id"))):
+            o = {
+                **o,
+                "machine_no": str(r["machine_no"]),
+                "machine_id": _int(r.get("machine_id")),
+                "machine_actual_type": r.get("machine_type") or None,
+                "type_match": r.get("type_match") or None,
+                "machine_missing": False,
+                "transfer": (
+                    {"machine_no": str(r["machine_no"]), "from_line": r["from_line"]}
+                    if r.get("from_line") is not None else None
+                ),
+            }
+            changed = True
+        elif not r and have:
+            o = {
+                **o,
+                "machine_no": None, "machine_id": None, "machine_actual_type": None,
+                "type_match": None, "transfer": None,
+                "machine_missing": machine_types.needs_machine(o.get("machine_type")),
+            }
+            changed = True
+        out.append(o)
+    if not changed:
+        return result
+    new = {**result, key: out}
+    new["transfers"] = [
+        {"station_no": o.get("station_no"), "slot_no": o.get("slot_no"), **o["transfer"]}
+        for o in out if o.get("transfer")
+    ]
+    if "assign_summary" in result:
+        new["assign_summary"] = _assign_summary(out)
+    return new
+
+
+def _assign_summary(slots: list[dict]) -> dict:
+    counts = {"positions": len(slots), "assigned": 0, "borrowed": 0, "no_machine_needed": 0, "unassigned": 0}
+    short: dict[str, int] = {}
+    for o in slots:
+        if not machine_types.needs_machine(o.get("machine_type")):
+            counts["no_machine_needed"] += 1
+        elif o.get("machine_no"):
+            counts["assigned"] += 1
+            if o.get("transfer"):
+                counts["borrowed"] += 1
+        else:
+            counts["unassigned"] += 1
+            name = (o.get("machine_type") or "").strip() or "?"
+            short[name] = short.get(name, 0) + 1
+    return {**counts, "short": [{"machine_type": t, "count": n} for t, n in sorted(short.items())]}
+
+
+def backfill_devices() -> int:
+    """Write the device rows of layouts saved before the device table
+    existed, from their JSON. Layouts that already have rows are left alone.
+    Returns the number of rows written."""
+    ensure_tables()
+    masters = _rows(
+        f"SELECT m.id, m.obm_id, m.line_no, m.floor, m.layout_json, m.created_by, m.updated_at "
+        f"FROM {MASTER_TABLE} m WHERE NOT EXISTS "
+        f"(SELECT 1 FROM {DEVICE_TABLE} d WHERE d.master_id = m.id)"
+    )
+    written = 0
+    for m in masters:
+        try:
+            result = json.loads(m.get("layout_json") or "null")
+        except (TypeError, ValueError):
+            continue
+        if not isinstance(result, dict):
+            continue
+        with transaction.atomic(using=_CONN), connections[_CONN].cursor() as cur:
+            written += _save_devices(cur, int(m["id"]), m, result, m.get("created_by"), m.get("updated_at"))
+    return written
 
 
 def get_layout(obm_id: int, line_no: int, floor: int, layout_date: str | None = None) -> dict | None:
     """Return the saved layout: the child snapshot for the date if one exists,
-    otherwise the master. ``None`` when nothing is saved for this style+line."""
+    otherwise the master. ``None`` when nothing is saved for this style+line.
+
+    The current layout (the master, or the snapshot written by the last save)
+    is shown with the devices of ``line_layout_iot_device``; an older
+    snapshot keeps the devices it was saved with."""
     ensure_tables()
+    master = _rows(
+        f"SELECT * FROM {MASTER_TABLE} WHERE obm_id=%s AND line_no=%s AND floor=%s LIMIT 1",
+        [obm_id, line_no, floor],
+    )
+    if not master:
+        return None
+    master = master[0]
+    found = None
     if layout_date:
         child = _rows(
             f"SELECT * FROM {CHILD_TABLE} WHERE obm_id=%s AND line_no=%s AND floor=%s "
@@ -194,15 +442,12 @@ def get_layout(obm_id: int, line_no: int, floor: int, layout_date: str | None = 
             [obm_id, line_no, floor, layout_date],
         )
         if child:
-            return _unpack(child[0], source="child")
-
-    master = _rows(
-        f"SELECT * FROM {MASTER_TABLE} WHERE obm_id=%s AND line_no=%s AND floor=%s LIMIT 1",
-        [obm_id, line_no, floor],
-    )
-    if master:
-        return _unpack(master[0], source="master")
-    return None
+            found = _unpack(child[0], source="child")
+            if child[0].get("updated_at") != master.get("updated_at"):
+                return found
+    found = found or _unpack(master, source="master")
+    found["result"] = apply_devices(found["result"], devices_of([master["id"]]).get(int(master["id"]), []))
+    return found
 
 
 def list_saved_dates(obm_id: int, line_no: int, floor: int) -> list[str]:
@@ -241,10 +486,13 @@ def layouts_for_lines(line_keys, on_date) -> list[dict]:
     except Exception:
         return []
     snapshot = {int(c["master_id"]): c for c in children}
+    masters = [m for m in masters if (int(m["floor"] or 0), int(m["line_no"] or 0)) in keys]
+    try:
+        devices = devices_of(m["id"] for m in masters)
+    except Exception:
+        devices = {}  # the device table does not exist yet
     out = []
     for m in masters:
-        if (int(m["floor"] or 0), int(m["line_no"] or 0)) not in keys:
-            continue
         src = snapshot.get(int(m["id"])) or m
         try:
             result = json.loads(src.get("layout_json") or "null")
@@ -252,6 +500,9 @@ def layouts_for_lines(line_keys, on_date) -> list[dict]:
             result = None
         if not isinstance(result, dict):
             continue
+        # the layout as it stands now carries the devices of the device table
+        if src is m or src.get("updated_at") == m.get("updated_at"):
+            result = apply_devices(result, devices.get(int(m["id"]), []))
         out.append(
             {
                 "obm_id": m["obm_id"],
