@@ -189,6 +189,25 @@ def assign(slots: list[dict], mine: list[dict], others: list[dict] | None = None
     return {"stations": out, "transfers": transfers, "summary": summary}
 
 
+def with_listed_machines(slots: list[dict], machines: list[dict]) -> list[dict]:
+    """The positions with every assigned machine carrying the id and type it
+    has in the machine list now (a machine that was registered again has a
+    new id), and the type match that follows from it. A machine that is no
+    longer listed keeps what the position had."""
+    listed = {str(m["machine_no"]): m for m in machines}
+    out = []
+    for slot in slots:
+        m = listed.get(str(slot.get("machine_no") or ""))
+        if m:
+            actual = m.get("machine_type") or None
+            slot = {**slot, "machine_id": m.get("id"), "machine_actual_type": actual}
+            if needs_machine(slot.get("machine_type")):
+                level = match_level(slot.get("machine_type"), actual)
+                slot["type_match"] = "exact" if level == EXACT else "compatible" if level > NONE else "mismatch"
+        out.append(slot)
+    return out
+
+
 def availability(types: list[str], machines: list[dict]) -> dict[str, int | None]:
     """For each wanted type, how many of ``machines`` can serve it (``None``
     when the position needs no machine)."""

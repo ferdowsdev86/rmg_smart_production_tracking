@@ -309,12 +309,21 @@ def erp_operators_view(request):
     return Response({"date": on_date.isoformat(), "operators": operators})
 
 
+def _with_latest_machines(result: dict) -> dict:
+    """The planner result with every station's device carrying the id and
+    type its machine has in the machine list now."""
+    key = "operators" if result.get("operators") else "stations"
+    return {**result, key: machine_types.with_listed_machines(result.get(key) or [], erp_data.all_machines())}
+
+
 @api_view(["POST"])
 def erp_save_layout_view(request):
     """POST /api/line-planner/erp/save-layout/  Body: {result, date}.
 
-    Upserts the master layout (mastar_line_layout) and writes the date-wise
-    snapshot (child_line_layout).
+    Upserts the master layout (mastar_line_layout), writes the date-wise
+    snapshot (child_line_layout) and the IoT device of every station
+    (line_layout_iot_device). Each device is saved with the id and type its
+    machine has in ``line_layout`` now.
     """
     d = request.data or {}
     result = d.get("result")
@@ -333,6 +342,10 @@ def erp_save_layout_view(request):
         layout_date = timezone.localdate()
 
     user = getattr(request.user, "username", None) or None
+    try:
+        result = _with_latest_machines(result)
+    except Exception:
+        pass  # the machine list is unreachable: save the devices as they were sent
     try:
         saved = layout_store.save_layout(result, layout_date=layout_date.isoformat(), user=user)
     except ValueError as e:

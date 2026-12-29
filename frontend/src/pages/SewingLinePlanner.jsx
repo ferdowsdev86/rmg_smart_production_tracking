@@ -6,10 +6,7 @@ import {
   ClipboardList,
   ListTree,
   Wand2,
-  Wrench,
-  Zap,
   Save,
-  FolderDown,
   ScanLine,
 } from "lucide-react";
 
@@ -150,9 +147,10 @@ export default function SewingLinePlanner() {
   }
 
   // show a saved layout, with the inputs it was made from
-  function showSaved(d) {
+  function showSaved(d, id) {
     setResult(d.result);
     setIsSaved(true);
+    setSavedStyle(String(id));
     setDirty(false);
     const inp = d.result.inputs || {};
     setForm((f) => ({
@@ -163,7 +161,7 @@ export default function SewingLinePlanner() {
       shape: inp.shape || f.shape,
       arrange: inp.arrange || f.arrange,
     }));
-    toast.success(`Loaded ${d.source}${d.layout_date ? ` · ${d.layout_date}` : ""}`);
+    toast.success(`Saved layout shown${d.layout_date ? ` · ${d.layout_date}` : ""}`);
   }
   const savedLayout = (s, id) =>
     api
@@ -172,37 +170,54 @@ export default function SewingLinePlanner() {
       })
       .then((r) => r.data);
 
-  // opened from a bulletin's "Layout" button (/line-layout?style=<obm id>): the
-  // style comes selected; a layout saved for it is shown at once, otherwise the
-  // form waits for Generate & assign
+  // A style is opened with its saved layout: picked in the list, or named by
+  // a bulletin's "Layout" button (/line-layout?style=<obm id>), a layout that
+  // is saved for it is shown at once from the saved data and Generate layout
+  // is off; a style without one waits for Generate layout.
   const [params] = useSearchParams();
   const linkedStyle = params.get("style");
-  const opened = useRef(null);
+  const opened = useRef(null); // the linked style that was opened
+  const lookup = useRef(null); // the style being looked up
   const [opening, setOpening] = useState(false);
+  const [savedStyle, setSavedStyle] = useState(null); // style that has a saved layout
   const [notSaved, setNotSaved] = useState(null); // style looked up and found without a saved layout
+  const [lookupFailed, setLookupFailed] = useState(false);
+  function openStyle(id) {
+    const s = selectStyle(id);
+    lookup.current = String(id);
+    setSavedStyle(null);
+    setNotSaved(null);
+    setLookupFailed(false);
+    setOpening(!!s);
+    if (!s) return s;
+    savedLayout(s, id)
+      .then((d) => {
+        if (lookup.current !== String(id)) return;
+        if (d.saved && d.result) showSaved(d, id);
+        else setNotSaved(String(id));
+      })
+      .catch(() => {
+        if (lookup.current === String(id)) setLookupFailed(true);
+      })
+      .finally(() => {
+        if (lookup.current === String(id)) setOpening(false);
+      });
+    return s;
+  }
   useEffect(() => {
     if (!linkedStyle || opened.current === linkedStyle || !styles.length) return;
     opened.current = linkedStyle;
-    const s = selectStyle(linkedStyle);
-    if (!s) {
+    if (!openStyle(linkedStyle)) {
       setStyleId("");
       toast.error("This style has no operation bulletin in this unit");
-      return;
     }
-    setOpening(true);
-    savedLayout(s, linkedStyle)
-      .then((d) => {
-        if (opened.current !== linkedStyle) return;
-        if (d.saved && d.result) showSaved(d);
-        else setNotSaved(linkedStyle);
-      })
-      .catch(() => {})
-      .finally(() => setOpening(false));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [linkedStyle, styles.length]);
 
+  // Generate layout arranges the stations and gives each one a machine of
+  // its type (the devices can then be changed station by station)
   const genMutation = useMutation({
-    mutationFn: (assign) =>
+    mutationFn: () =>
       api
         .post("/line-planner/erp/generate/", {
           obm_id: Number(styleId),
@@ -212,7 +227,7 @@ export default function SewingLinePlanner() {
           working_hours: form.working_hours ? Number(form.working_hours) : undefined,
           shape: form.shape,
           arrange: form.arrange,
-          assign,
+          assign: true,
         })
         .then((r) => r.data),
     onSuccess: (data) => {
@@ -224,25 +239,7 @@ export default function SewingLinePlanner() {
     onError: (err) => toast.error(err?.response?.data?.detail || "Generate failed"),
   });
 
-  const assignMutation = useMutation({
-    mutationFn: () =>
-      api
-        .post("/line-planner/erp/assign/", {
-          line_no: result?.line?.line_no,
-          floor: result?.line?.floor,
-          operators: result?.operators,
-        })
-        .then((r) => r.data),
-    onSuccess: (data) => {
-      setResult((r) => ({ ...r, operators: data.operators, transfers: data.transfers, assign_summary: data.summary }));
-      if (isSaved) setDirty(true);
-      if (data.summary?.assigned) toast.success(assignedText(data.summary));
-      else toast.error("No machine on this line matches the machine types of this layout");
-    },
-    onError: (err) => toast.error(err?.response?.data?.detail || "Assign failed"),
-  });
-
-  // persist: save master + date-wise child, and load a saved layout back
+  // persist: master + date-wise child + the IoT device of every station
   // (saves run one after another, so a quick second scan cannot be overwritten
   // by the save of the first)
   const saveMutation = useMutation({
@@ -253,8 +250,10 @@ export default function SewingLinePlanner() {
         .then((r) => r.data),
     onSuccess: (d, v) => {
       setIsSaved(true);
+      setSavedStyle(String(styleId));
       setDirty(false);
-      toast.success(v?.note ? `${v.note} · saved` : `Layout saved · ${d.layout_date}`);
+      const devices = d.devices != null ? ` · ${d.devices} IoT device${d.devices === 1 ? "" : "s"}` : "";
+      toast.success(v?.note ? `${v.note} · saved` : `Layout saved · ${d.layout_date}${devices}`);
     },
     onError: (err, v) => {
       if (v?.note) setDirty(true);
@@ -294,18 +293,6 @@ export default function SewingLinePlanner() {
       toast.success(`${note} — press Save layout to keep it`);
     }
   }
-
-  const loadMutation = useMutation({
-    mutationFn: () => savedLayout(style, styleId),
-    onSuccess: (d) => {
-      if (!d.saved || !d.result) {
-        toast("No saved layout for this style yet");
-        return;
-      }
-      showSaved(d);
-    },
-    onError: (err) => toast.error(err?.response?.data?.detail || "Load failed"),
-  });
 
   // one card per operator (= manpower). Fall back to stations for older responses.
   const operators = result?.operators ?? result?.stations ?? [];
@@ -391,7 +378,9 @@ export default function SewingLinePlanner() {
       });
   }, [result, machinesQ.data]);
 
-  const canGenerate = !!styleId && (form.manpower || form.target_per_hour || style);
+  // a style whose layout is saved is shown from the saved data: nothing to generate
+  const hasSaved = !!styleId && savedStyle === String(styleId);
+  const canGenerate = !!styleId && !hasSaved && notSaved === String(styleId) && (form.manpower || form.target_per_hour || style);
 
   return (
     <div className="space-y-4">
@@ -400,8 +389,8 @@ export default function SewingLinePlanner() {
           <ListTree className="h-6 w-6 text-primary" /> Sewing Line Layout Planner
         </h1>
         <p className="hidden text-sm text-slate-600 sm:block">
-          Pick a style (live OB from <code>mbm_ie</code>) and generate a balanced line layout;
-          assign real machines from <code>line_layout</code>. The style&apos;s operations are edited
+          Pick a style (live OB from <code>mbm_ie</code>): its saved layout is shown, or generate one — every
+          station gets a machine of its type from <code>line_layout</code>. The style&apos;s operations are edited
           in the <Link to="/operation-bulletin" className="font-semibold text-teal-700 underline">Operation Bulletin</Link> menu.
         </p>
       </header>
@@ -415,7 +404,7 @@ export default function SewingLinePlanner() {
               value={styleId}
               onChange={(e) => {
                 opened.current = linkedStyle; // a style picked by hand is not reopened from the link
-                selectStyle(e.target.value);
+                openStyle(e.target.value);
               }}
               className={inputCls}
             >
@@ -427,19 +416,19 @@ export default function SewingLinePlanner() {
               ))}
             </select>
           </label>
-          <Field label="Manpower"><input type="number" value={form.manpower} onChange={update("manpower")} className={inputCls} placeholder="e.g. 46" /></Field>
-          <Field label="or Target/hr"><input type="number" value={form.target_per_hour} onChange={update("target_per_hour")} className={inputCls} placeholder="optional" /></Field>
-          <Field label="Efficiency %"><input type="number" value={form.efficiency} onChange={update("efficiency")} className={inputCls} placeholder="60" /></Field>
-          <Field label="Working hrs"><input type="number" value={form.working_hours} onChange={update("working_hours")} className={inputCls} placeholder="8" /></Field>
+          <Field label="Manpower"><input type="number" value={form.manpower} onChange={update("manpower")} disabled={hasSaved} className={inputCls} placeholder="e.g. 46" /></Field>
+          <Field label="or Target/hr"><input type="number" value={form.target_per_hour} onChange={update("target_per_hour")} disabled={hasSaved} className={inputCls} placeholder="optional" /></Field>
+          <Field label="Efficiency %"><input type="number" value={form.efficiency} onChange={update("efficiency")} disabled={hasSaved} className={inputCls} placeholder="60" /></Field>
+          <Field label="Working hrs"><input type="number" value={form.working_hours} onChange={update("working_hours")} disabled={hasSaved} className={inputCls} placeholder="8" /></Field>
         </div>
         <div className="mt-3 grid grid-cols-2 items-end gap-2 md:flex md:flex-wrap">
           <Field label="Line shape" className="md:w-44">
-            <select value={form.shape} onChange={update("shape")} className={inputCls}>
+            <select value={form.shape} onChange={update("shape")} disabled={hasSaved} className={inputCls}>
               {SHAPES.map((s) => <option key={s.v} value={s.v}>{s.label}</option>)}
             </select>
           </Field>
           <Field label="Arrange by" className="md:w-56">
-            <select value={form.arrange} onChange={update("arrange")} className={inputCls} title="Bulletin layout ID: every operation row sits at the position its Layout ID names. Auto balance: the planner groups and orders the operations itself.">
+            <select value={form.arrange} onChange={update("arrange")} disabled={hasSaved} className={inputCls} title="Bulletin layout ID: every operation row sits at the position its Layout ID names. Auto balance: the planner groups and orders the operations itself.">
               <option value="bulletin">Bulletin layout ID</option>
               <option value="auto">Auto balance</option>
             </select>
@@ -450,23 +439,26 @@ export default function SewingLinePlanner() {
                 <ClipboardList className="h-4 w-4" /> Operation Bulletin
               </Link>
             ) : null}
-            <button type="button" disabled={!canGenerate || genMutation.isPending} onClick={() => genMutation.mutate(false)} className={btnSecondary}>
+            <button
+              type="button"
+              disabled={!canGenerate || genMutation.isPending}
+              onClick={() => genMutation.mutate()}
+              className={operators.length ? btnSecondary : btnPrimary}
+              title={hasSaved ? "A layout is already saved for this style — it is shown from the saved data" : "Arrange the stations and give each one a machine of its type"}
+            >
               <Wand2 className="h-4 w-4" /> Generate layout
-            </button>
-            <button type="button" disabled={!operators.length || assignMutation.isPending} onClick={() => assignMutation.mutate()} className={btnSecondary}>
-              <Wrench className="h-4 w-4" /> Assign machines
-            </button>
-            <button type="button" disabled={!canGenerate || genMutation.isPending} onClick={() => genMutation.mutate(true)} className={btnPrimary}>
-              <Zap className="h-4 w-4" /> Generate &amp; assign
-            </button>
-            <button type="button" disabled={!styleId || loadMutation.isPending} onClick={() => loadMutation.mutate()} className={btnSecondary}>
-              <FolderDown className="h-4 w-4" /> Load saved
             </button>
             <button type="button" disabled={!operators.length || saveMutation.isPending} onClick={() => saveMutation.mutate()} className={btnPrimary}>
               <Save className="h-4 w-4" /> Save layout
             </button>
           </div>
         </div>
+        {hasSaved ? (
+          <p className="mt-2 text-xs text-slate-500">
+            A layout is saved for this style, so it is shown from the saved data and <b>Generate layout</b> is off.
+            A station&apos;s IoT device can still be changed — the change is saved to the layout.
+          </p>
+        ) : null}
       </div>
 
       {result ? (
@@ -606,10 +598,12 @@ export default function SewingLinePlanner() {
         <div className="rounded-2xl border border-dashed border-slate-300 bg-white px-4 py-12 text-center text-sm text-slate-500">
           {opening ? (
             "Looking for a saved layout…"
+          ) : style && lookupFailed ? (
+            <>Could not check whether a layout is saved for <b>{style.stl_no}</b> — pick the style again.</>
           ) : style && notSaved === String(styleId) ? (
-            <>No layout is saved for <b>{style.stl_no}</b> yet — click <b>Generate &amp; assign</b> to build it, then <b>Save layout</b>.</>
+            <>No layout is saved for <b>{style.stl_no}</b> yet — click <b>Generate layout</b> to build it, then <b>Save layout</b>.</>
           ) : (
-            <>Select a style and click <b>Generate &amp; assign</b> to build a balanced layout.</>
+            <>Select a style: a saved layout is shown at once, otherwise click <b>Generate layout</b> to build it.</>
           )}
         </div>
       )}
@@ -798,8 +792,8 @@ function assignedText(sm) {
   return `${sm.assigned} of ${need} positions got a machine of their type`;
 }
 
-// What "Assign machines" did: how many positions got a machine of their own
-// type, and which machine types the line is short of.
+// How many positions have a machine of their own type, and which machine
+// types the line is short of.
 function AssignNote({ summary: sm }) {
   const ok = !sm.unassigned;
   return (
@@ -811,8 +805,8 @@ function AssignNote({ summary: sm }) {
         <>
           {" "}
           <b>Still without a machine:</b> {sm.short.map((x) => `${x.machine_type} × ${x.count}`).join(", ")}. No free machine of
-          these types is recorded on the line — set each machine&apos;s real type in <b>Machine List</b>, then press
-          Assign machines again.
+          these types is recorded on the line — give each of these stations its device with the <b>Scan</b> button
+          in the IoT device column, and set the machine&apos;s real type in <b>Machine List</b>.
         </>
       )}
     </div>
@@ -949,7 +943,7 @@ function OperatorAvatar({ name, photo }) {
   );
 }
 
-const inputCls = "w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 focus:border-blue-400 focus:outline-none focus:ring-1 focus:ring-blue-300";
+const inputCls = "w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 focus:border-blue-400 focus:outline-none focus:ring-1 focus:ring-blue-300 disabled:bg-slate-100 disabled:text-slate-500";
 const btnPrimary = "inline-flex items-center gap-1.5 rounded-lg bg-primary px-4 py-2 text-sm font-semibold text-white hover:bg-blue-700 disabled:opacity-50";
 const btnSecondary = "inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50";
 
