@@ -248,10 +248,11 @@ def _slots(result: dict) -> tuple[str, list]:
 
 def device_rows(result: dict) -> list[dict]:
     """The stations of a planner result that have an IoT device, as the rows
-    of ``line_layout_iot_device``. A device stands on one station only: when
-    it is named twice the later station keeps it."""
+    of ``line_layout_iot_device`` — one row per station. A device given to a
+    second station stays on the first as well: what a station was given is
+    kept until that station is given another device or loses its own."""
     _, slots = _slots(result or {})
-    by_machine: dict[str, dict] = {}
+    by_slot: dict[int, dict] = {}
     for o in slots:
         machine_no = str(o.get("machine_no") or "").strip()
         slot_no = _int(o.get("slot_no"))
@@ -259,7 +260,7 @@ def device_rows(result: dict) -> list[dict]:
             continue
         names = [str(op.get("operation_name") or "").strip() for op in (o.get("operations") or [])]
         operation = " + ".join(n for n in names if n) or str(o.get("operation_name") or "").strip()
-        by_machine[machine_no] = {
+        by_slot[slot_no] = {
             "slot_no": slot_no,
             "layout_id": _int(o.get("layout_id")),
             "station_no": _int(o.get("station_no")),
@@ -271,7 +272,7 @@ def device_rows(result: dict) -> list[dict]:
             "type_match": str(o.get("type_match") or "")[:20] or None,
             "from_line": _int((o.get("transfer") or {}).get("from_line")),
         }
-    return sorted(by_machine.values(), key=lambda r: r["slot_no"])
+    return sorted(by_slot.values(), key=lambda r: r["slot_no"])
 
 
 def _save_devices(cur, master_id: int, cols: dict, result: dict, user, now) -> int:
