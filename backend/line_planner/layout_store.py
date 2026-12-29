@@ -16,6 +16,11 @@ assignments) is stored as JSON in ``layout_json``; a few columns are pulled out
 for querying/listing. The device table is what the current layout is shown
 with: its rows are laid over the JSON when the layout is read. Tables are
 created with raw DDL because this venv's MySQL driver blocks Django migrations.
+
+Several screens can have one layout open. A station's device is therefore
+saved on its own (``save_station_device``): the change is applied to the
+layout as it is stored now, never to the copy a screen happens to hold, so
+two people scanning different stations cannot wipe each other's devices.
 """
 
 from __future__ import annotations
@@ -157,76 +162,171 @@ def _summary_cols(result: dict) -> dict:
     }
 
 
-def save_layout(result: dict, *, layout_date: str, user: str | None = None) -> dict:
+class LayoutExists(Exception):
+    """A layout is already saved for this style and line."""
+
+
+class NotSaved(LookupError):
+    """No layout is saved for this style and line."""
+
+
+class NoSuchStation(LookupError):
+    """The saved layout has no such station."""
+
+
+def _locked_master(cur, obm_id, line_no, floor):
+    """``(id, result)`` of the saved master, its row locked until the
+    transaction ends so saves of one layout run one after another. The result
+    carries the devices of the device table. ``None`` when nothing is saved."""
+    cur.execute(
+        f"SELECT id, layout_json FROM {MASTER_TABLE} "
+        f"WHERE obm_id=%s AND line_no=%s AND floor=%s FOR UPDATE",
+        [obm_id, line_no, floor],
+    )
+    row = cur.fetchone()
+    if not row:
+        return None
+    try:
+        result = json.loads(row[1] or "null")
+    except (TypeError, ValueError):
+        result = None
+    master_id = int(row[0])
+    if isinstance(result, dict):
+        result = apply_devices(result, devices_of([master_id]).get(master_id, []))
+    return master_id, result
+
+
+def save_layout(
+    result: dict,
+    *,
+    layout_date: str,
+    user: str | None = None,
+    expect_new: bool = False,
+    keep_devices: bool = False,
+) -> dict:
     """Upsert the master layout, write/replace the date-wise child snapshot
-    and rewrite the IoT device of every station — all or nothing."""
+    and rewrite the IoT device of every station — all or nothing.
+
+    ``expect_new``: the screen believes nothing is saved yet; when a layout
+    was saved meanwhile :class:`LayoutExists` is raised instead of replacing
+    it. ``keep_devices``: the layout is saved already, so its stations keep
+    the devices that are stored now (each is saved on its own) whatever the
+    screen holds.
+    """
     ensure_tables()
     cols = _summary_cols(result)
     if not cols["obm_id"]:
         raise ValueError("result has no obm_id")
-    payload = json.dumps(result, default=str)
     now = timezone.now()
     conn = connections[_CONN]
 
     with transaction.atomic(using=_CONN), conn.cursor() as cur:
-        # --- master (one per obm_id+line+floor) -----------------------------
-        cur.execute(
-            f"""
-            INSERT INTO {MASTER_TABLE}
-              (obm_id, line_no, floor, style_no, buyer_name, line_name, manpower,
-               target_per_hour, efficiency, working_hours, shape, total_smv,
-               station_count, balance_pct, bottleneck_station, layout_json,
-               created_by, created_at, updated_at)
-            VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
-            ON DUPLICATE KEY UPDATE
-              style_no=VALUES(style_no), buyer_name=VALUES(buyer_name),
-              line_name=VALUES(line_name), manpower=VALUES(manpower),
-              target_per_hour=VALUES(target_per_hour), efficiency=VALUES(efficiency),
-              working_hours=VALUES(working_hours), shape=VALUES(shape),
-              total_smv=VALUES(total_smv), station_count=VALUES(station_count),
-              balance_pct=VALUES(balance_pct), bottleneck_station=VALUES(bottleneck_station),
-              layout_json=VALUES(layout_json), updated_at=VALUES(updated_at)
-            """,
-            [
-                cols["obm_id"], cols["line_no"], cols["floor"], cols["style_no"],
-                cols["buyer_name"], cols["line_name"], cols["manpower"],
-                cols["target_per_hour"], cols["efficiency"], cols["working_hours"],
-                cols["shape"], cols["total_smv"], cols["station_count"],
-                cols["balance_pct"], cols["bottleneck_station"], payload,
-                user, now, now,
-            ],
-        )
-        cur.execute(
-            f"SELECT id FROM {MASTER_TABLE} WHERE obm_id=%s AND line_no=%s AND floor=%s",
-            [cols["obm_id"], cols["line_no"], cols["floor"]],
-        )
-        master_id = cur.fetchone()[0]
+        if expect_new or keep_devices:
+            stored = _locked_master(cur, cols["obm_id"], cols["line_no"], cols["floor"])
+            if stored and expect_new:
+                raise LayoutExists("A layout is already saved for this style and line.")
+            if stored and keep_devices and isinstance(stored[1], dict):
+                result = with_devices_of(result, stored[1])
+        saved = _write(cur, result, layout_date, user, now)
+    return {**saved, "result": result}
 
-        # --- child (one per master+date) ------------------------------------
-        cur.execute(
-            f"""
-            INSERT INTO {CHILD_TABLE}
-              (master_id, obm_id, line_no, floor, layout_date, manpower,
-               target_per_hour, efficiency, working_hours, shape, total_smv,
-               station_count, balance_pct, layout_json, created_by, created_at, updated_at)
-            VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
-            ON DUPLICATE KEY UPDATE
-              manpower=VALUES(manpower), target_per_hour=VALUES(target_per_hour),
-              efficiency=VALUES(efficiency), working_hours=VALUES(working_hours),
-              shape=VALUES(shape), total_smv=VALUES(total_smv),
-              station_count=VALUES(station_count), balance_pct=VALUES(balance_pct),
-              layout_json=VALUES(layout_json), updated_at=VALUES(updated_at)
-            """,
-            [
-                master_id, cols["obm_id"], cols["line_no"], cols["floor"], layout_date,
-                cols["manpower"], cols["target_per_hour"], cols["efficiency"],
-                cols["working_hours"], cols["shape"], cols["total_smv"],
-                cols["station_count"], cols["balance_pct"], payload, user, now, now,
-            ],
-        )
 
-        # --- IoT device of each station (current layout) ---------------------
-        devices = _save_devices(cur, master_id, cols, result, user, now)
+def save_station_device(
+    obm_id: int,
+    line_no: int,
+    floor: int,
+    slot_no: int,
+    device: dict | None,
+    *,
+    layout_date: str,
+    user: str | None = None,
+    refresh=None,
+) -> dict:
+    """Give one station of the saved layout its IoT device (``device``:
+    machine_no, machine_id, machine_actual_type, type_match, transfer) or take
+    it away (``None``). Only that station changes — the change is made on the
+    layout as it is stored now. ``refresh(result)`` may bring the machines up
+    to date before the write. Returns what :func:`save_layout` returns."""
+    ensure_tables()
+    now = timezone.now()
+    with transaction.atomic(using=_CONN), connections[_CONN].cursor() as cur:
+        stored = _locked_master(cur, obm_id, line_no, floor)
+        if not stored or not isinstance(stored[1], dict):
+            raise NotSaved("No layout is saved for this style and line.")
+        result = with_station_device(stored[1], slot_no, device)
+        if result is None:
+            raise NoSuchStation("The saved layout has no such station.")
+        if refresh is not None:
+            try:
+                result = refresh(result)
+            except Exception:
+                pass  # the machine list is unreachable: keep the device as it was sent
+        saved = _write(cur, result, layout_date, user, now)
+    return {**saved, "result": result}
+
+
+def _write(cur, result: dict, layout_date: str, user, now) -> dict:
+    """Master, date-wise snapshot and device rows of one planner result."""
+    cols = _summary_cols(result)
+    payload = json.dumps(result, default=str)
+    # --- master (one per obm_id+line+floor) -----------------------------
+    cur.execute(
+        f"""
+        INSERT INTO {MASTER_TABLE}
+          (obm_id, line_no, floor, style_no, buyer_name, line_name, manpower,
+           target_per_hour, efficiency, working_hours, shape, total_smv,
+           station_count, balance_pct, bottleneck_station, layout_json,
+           created_by, created_at, updated_at)
+        VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+        ON DUPLICATE KEY UPDATE
+          style_no=VALUES(style_no), buyer_name=VALUES(buyer_name),
+          line_name=VALUES(line_name), manpower=VALUES(manpower),
+          target_per_hour=VALUES(target_per_hour), efficiency=VALUES(efficiency),
+          working_hours=VALUES(working_hours), shape=VALUES(shape),
+          total_smv=VALUES(total_smv), station_count=VALUES(station_count),
+          balance_pct=VALUES(balance_pct), bottleneck_station=VALUES(bottleneck_station),
+          layout_json=VALUES(layout_json), updated_at=VALUES(updated_at)
+        """,
+        [
+            cols["obm_id"], cols["line_no"], cols["floor"], cols["style_no"],
+            cols["buyer_name"], cols["line_name"], cols["manpower"],
+            cols["target_per_hour"], cols["efficiency"], cols["working_hours"],
+            cols["shape"], cols["total_smv"], cols["station_count"],
+            cols["balance_pct"], cols["bottleneck_station"], payload,
+            user, now, now,
+        ],
+    )
+    cur.execute(
+        f"SELECT id FROM {MASTER_TABLE} WHERE obm_id=%s AND line_no=%s AND floor=%s",
+        [cols["obm_id"], cols["line_no"], cols["floor"]],
+    )
+    master_id = cur.fetchone()[0]
+
+    # --- child (one per master+date) ------------------------------------
+    cur.execute(
+        f"""
+        INSERT INTO {CHILD_TABLE}
+          (master_id, obm_id, line_no, floor, layout_date, manpower,
+           target_per_hour, efficiency, working_hours, shape, total_smv,
+           station_count, balance_pct, layout_json, created_by, created_at, updated_at)
+        VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+        ON DUPLICATE KEY UPDATE
+          manpower=VALUES(manpower), target_per_hour=VALUES(target_per_hour),
+          efficiency=VALUES(efficiency), working_hours=VALUES(working_hours),
+          shape=VALUES(shape), total_smv=VALUES(total_smv),
+          station_count=VALUES(station_count), balance_pct=VALUES(balance_pct),
+          layout_json=VALUES(layout_json), updated_at=VALUES(updated_at)
+        """,
+        [
+            master_id, cols["obm_id"], cols["line_no"], cols["floor"], layout_date,
+            cols["manpower"], cols["target_per_hour"], cols["efficiency"],
+            cols["working_hours"], cols["shape"], cols["total_smv"],
+            cols["station_count"], cols["balance_pct"], payload, user, now, now,
+        ],
+    )
+
+    # --- IoT device of each station (current layout) ---------------------
+    devices = _save_devices(cur, master_id, cols, result, user, now)
 
     return {"master_id": master_id, "layout_date": layout_date, "saved_at": now.isoformat(), "devices": devices}
 
@@ -378,6 +478,68 @@ def apply_devices(result, rows) -> dict:
     if "assign_summary" in result:
         new["assign_summary"] = _assign_summary(out)
     return new
+
+
+_DEVICE_KEYS = ("machine_no", "machine_id", "machine_actual_type", "type_match", "transfer")
+
+
+def _with_slots(result: dict, key: str, slots: list[dict]) -> dict:
+    """The result with these positions and the figures that follow from them."""
+    new = {**result, key: slots}
+    new["transfers"] = [
+        {"station_no": o.get("station_no"), "slot_no": o.get("slot_no"), **o["transfer"]}
+        for o in slots if o.get("transfer")
+    ]
+    if "assign_summary" in result:
+        new["assign_summary"] = _assign_summary(slots)
+    return new
+
+
+def _set_device(slot: dict, device: dict | None) -> dict:
+    machine_no = str((device or {}).get("machine_no") or "").strip()
+    if not machine_no:
+        return {
+            **slot,
+            "machine_no": None, "machine_id": None, "machine_actual_type": None,
+            "type_match": None, "transfer": None,
+            "machine_missing": machine_types.needs_machine(slot.get("machine_type")),
+        }
+    transfer = device.get("transfer") if isinstance(device.get("transfer"), dict) else None
+    return {
+        **slot,
+        "machine_no": machine_no,
+        "machine_id": _int(device.get("machine_id")),
+        "machine_actual_type": device.get("machine_actual_type") or None,
+        "type_match": device.get("type_match") or None,
+        "machine_missing": False,
+        "transfer": (
+            {"machine_no": machine_no, "from_line": _int(transfer.get("from_line"))}
+            if transfer and transfer.get("from_line") is not None else None
+        ),
+    }
+
+
+def with_station_device(result: dict, slot_no, device: dict | None) -> dict | None:
+    """The planner result after one station got ``device`` (or lost its own
+    with ``None``); every other station is untouched. ``None`` when the
+    result has no such station."""
+    key, slots = _slots(result or {})
+    want = _int(slot_no)
+    if want is None or not any(_int(o.get("slot_no")) == want for o in slots):
+        return None
+    return _with_slots(result, key, [_set_device(o, device) if _int(o.get("slot_no")) == want else o for o in slots])
+
+
+def with_devices_of(result: dict, stored: dict) -> dict:
+    """``result`` with every station carrying the device it has in ``stored``
+    (the layout as it is saved now): what a screen holds about the devices
+    is not taken over."""
+    key, slots = _slots(result or {})
+    have = {_int(o.get("slot_no")): o for o in _slots(stored or {})[1]}
+    return _with_slots(
+        result, key,
+        [_set_device(o, {k: (have.get(_int(o.get("slot_no"))) or {}).get(k) for k in _DEVICE_KEYS}) for o in slots],
+    )
 
 
 def _assign_summary(slots: list[dict]) -> dict:
