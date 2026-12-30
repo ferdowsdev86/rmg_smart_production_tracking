@@ -258,6 +258,12 @@ export default function OperationBulletin({ obmId, copyFrom, onSaved, onBack }) 
       qc.setQueryData(["lp-bulletin", String(data.master.id)], data);
       qc.invalidateQueries({ queryKey: ["lp-erp-styles"] });
       toast.success(isNew ? "Operation bulletin saved" : "Operation bulletin updated");
+      // the saved line layout of this style follows the Layout IDs
+      const sync = data.layout_sync?.[0];
+      if (sync) {
+        const lost = sync.dropped?.length ? ` · ${sync.dropped.length} IoT device${sync.dropped.length === 1 ? "" : "s"} left without a station` : "";
+        toast(`Line layout now follows the bulletin · ${sync.stations} stations${lost}`, { icon: "🔄", duration: 6000 });
+      }
       setDirty(false);
       onSaved?.(data.master);
     },

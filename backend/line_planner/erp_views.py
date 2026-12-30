@@ -12,7 +12,7 @@ from django.utils import timezone
 from rest_framework.decorators import api_view
 from rest_framework.response import Response
 
-from line_planner import erp_bulletin, erp_data, layout_store, machine_types
+from line_planner import bulletin_sync, erp_bulletin, erp_data, layout_store, machine_types
 from line_planner.balancer import (
     balance_line, bulletin_employee, layout_from_bulletin, layout_id_status,
 )
@@ -348,6 +348,17 @@ def erp_save_layout_view(request):
         layout_date = timezone.localdate()
 
     user = getattr(request.user, "username", None) or None
+    # the layout follows its bulletin: the stored one first, then what the
+    # screen sent (a screen can hold the stations of an older bulletin)
+    if obm_id:
+        cols = layout_store._summary_cols(result)
+        bulletin_sync.quiet_sync(obm_id, cols["line_no"], cols["floor"], user=user, refresh=_with_latest_machines)
+        try:
+            followed = bulletin_sync.follow(result, erp_data.ob_operations(obm_id))
+        except Exception:
+            followed = None
+        if followed:
+            result = followed[0]
     try:
         result = _with_latest_machines(result)
     except Exception:
@@ -373,14 +384,16 @@ def erp_save_layout_view(request):
 @api_view(["POST"])
 def erp_station_device_view(request):
     """POST /api/line-planner/erp/station-device/
-    Body: {obm_id, line_no, floor, slot_no, device, date}.
+    Body: {obm_id, line_no, floor, slot_no, device, date, station_no?}.
 
     One station of a saved layout gets its IoT device — ``device``:
     {machine_no, machine_id, machine_actual_type, type_match, transfer} — or
     loses it (``device: null``). Only that station changes: the change is made
     on the layout as it is stored now, so screens that have the same layout
-    open cannot wipe each other's devices. The answer carries the layout as
-    it is saved (``result``).
+    open cannot wipe each other's devices. ``station_no`` is the number the
+    screen shows for the station: when the layout was rearranged meanwhile
+    (its bulletin changed) and another station stands there, nothing is saved
+    (409). The answer carries the layout as it is saved (``result``).
     """
     d = request.data or {}
     obm_id, slot_no = _i(d.get("obm_id")), _i(d.get("slot_no"))
@@ -397,12 +410,17 @@ def erp_station_device_view(request):
         layout_date = datetime.strptime(date_str, "%Y-%m-%d").date() if date_str else timezone.localdate()
     except ValueError:
         layout_date = timezone.localdate()
+    user = getattr(request.user, "username", None) or None
+    line_no, floor = _i(d.get("line_no"), 0), _i(d.get("floor"), 0)
+    # the layout follows its bulletin before a station of it is changed
+    bulletin_sync.quiet_sync(obm_id, line_no, floor, user=user, refresh=_with_latest_machines)
     try:
         saved = layout_store.save_station_device(
-            obm_id, _i(d.get("line_no"), 0), _i(d.get("floor"), 0), slot_no, device,
+            obm_id, line_no, floor, slot_no, device,
             layout_date=layout_date.isoformat(),
-            user=getattr(request.user, "username", None) or None,
+            user=user,
             refresh=_with_latest_machines,
+            station_no=_i(d.get("station_no")),
         )
     except layout_store.NotSaved:
         return Response({"detail": "No layout is saved for this style and line.", "reason": "not_saved"}, status=404)
@@ -420,6 +438,10 @@ def erp_load_layout_view(request):
 
     Returns the saved layout (date snapshot if present, else master), or
     {saved: false} when nothing is stored for this style+line.
+
+    A layout arranged by the bulletin is first brought up to it — a station
+    per Layout ID as the bulletin has them now, each device with its process;
+    ``bulletin_sync`` then tells what changed.
     """
     p = request.query_params
     obm_id = _i(p.get("obm_id"))
@@ -431,12 +453,17 @@ def erp_load_layout_view(request):
     # unit-wise separation: only layouts of the active unit's styles
     if not erp_data.get_style(obm_id):
         return Response({"saved": False})
+    synced = bulletin_sync.quiet_sync(
+        obm_id, line_no, floor,
+        user=getattr(request.user, "username", None) or None, refresh=_with_latest_machines,
+    )
     found = layout_store.get_layout(obm_id, line_no, floor, date_str)
     if not found:
         return Response({"saved": False})
     return Response({
         "saved": True,
         **found,
+        "bulletin_sync": synced[0] if synced else None,
         "dates": layout_store.list_saved_dates(obm_id, line_no, floor),
     })
 
@@ -496,6 +523,12 @@ def erp_bulletin_view(request, obm_id: int):
             data = erp_bulletin.save(obm_id, request.data or {})
         except erp_bulletin.BulletinError as e:
             return Response({"detail": str(e)}, status=e.status)
+        # the saved line layouts of this bulletin follow its Layout IDs
+        synced = bulletin_sync.quiet_sync(
+            obm_id, user=getattr(request.user, "username", None) or None, refresh=_with_latest_machines,
+        )
+        if isinstance(data, dict):
+            data = {**data, "layout_sync": synced}
         return Response(data)
     data = erp_bulletin.detail(obm_id)
     if not data:

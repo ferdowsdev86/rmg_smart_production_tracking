@@ -241,18 +241,26 @@ def save_station_device(
     layout_date: str,
     user: str | None = None,
     refresh=None,
+    station_no=None,
 ) -> dict:
     """Give one station of the saved layout its IoT device (``device``:
     machine_no, machine_id, machine_actual_type, type_match, transfer) or take
     it away (``None``). Only that station changes — the change is made on the
     layout as it is stored now. ``refresh(result)`` may bring the machines up
-    to date before the write. Returns what :func:`save_layout` returns."""
+    to date before the write. ``station_no``: the number the screen shows for
+    that station; when the stored layout has another station there (it was
+    rearranged meanwhile) nothing is saved. Returns what :func:`save_layout`
+    returns."""
     ensure_tables()
     now = timezone.now()
     with transaction.atomic(using=_CONN), connections[_CONN].cursor() as cur:
         stored = _locked_master(cur, obm_id, line_no, floor)
         if not stored or not isinstance(stored[1], dict):
             raise NotSaved("No layout is saved for this style and line.")
+        if station_no is not None:
+            at = next((o for o in _slots(stored[1])[1] if _int(o.get("slot_no")) == _int(slot_no)), None)
+            if at is not None and _int(at.get("station_no")) != _int(station_no):
+                raise NoSuchStation("The saved layout has another station there.")
         result = with_station_device(stored[1], slot_no, device)
         if result is None:
             raise NoSuchStation("The saved layout has no such station.")
@@ -263,6 +271,63 @@ def save_station_device(
                 pass  # the machine list is unreachable: keep the device as it was sent
         saved = _write(cur, result, layout_date, user, now)
     return {**saved, "result": result}
+
+
+def lines_of(obm_id: int) -> list[tuple[int, int]]:
+    """``(line_no, floor)`` of every saved layout of this style (OB master)."""
+    ensure_tables()
+    rows = _rows(f"SELECT line_no, floor FROM {MASTER_TABLE} WHERE obm_id=%s ORDER BY id", [obm_id])
+    return [(int(r["line_no"] or 0), int(r["floor"] or 0)) for r in rows]
+
+
+def follow_bulletin(
+    obm_id: int,
+    line_no: int,
+    floor: int,
+    follow,
+    *,
+    layout_date: str,
+    user: str | None = None,
+    refresh=None,
+) -> dict | None:
+    """Rearrange the saved layout as its bulletin says now.
+
+    ``follow(result)`` answers ``(new result, what changed)`` or ``None`` when
+    the layout stands as the bulletin says (see ``bulletin_sync.follow``).
+    Nothing is written, and ``None`` is returned, when there is no saved
+    layout or nothing to change. Otherwise the master, the snapshot of
+    ``layout_date`` and the device rows are written — like a save — and what
+    :func:`save_layout` returns comes back with ``sync`` (what changed)."""
+    ensure_tables()
+    # the usual case — nothing to change — is found without locking the row
+    seen = _rows(
+        f"SELECT id, layout_json FROM {MASTER_TABLE} WHERE obm_id=%s AND line_no=%s AND floor=%s LIMIT 1",
+        [obm_id, line_no, floor],
+    )
+    if not seen:
+        return None
+    try:
+        current = json.loads(seen[0].get("layout_json") or "null")
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(current, dict) or not follow(current):
+        return None
+    now = timezone.now()
+    with transaction.atomic(using=_CONN), connections[_CONN].cursor() as cur:
+        stored = _locked_master(cur, obm_id, line_no, floor)
+        if not stored or not isinstance(stored[1], dict):
+            return None
+        out = follow(stored[1])
+        if not out:
+            return None
+        result, info = out
+        if refresh is not None:
+            try:
+                result = refresh(result)
+            except Exception:
+                pass  # the machine list is unreachable: keep the devices as they were
+        saved = _write(cur, result, layout_date, user, now)
+    return {**saved, "result": result, "sync": info}
 
 
 def _write(cur, result: dict, layout_date: str, user, now) -> dict:

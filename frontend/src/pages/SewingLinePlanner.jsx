@@ -172,6 +172,16 @@ export default function SewingLinePlanner() {
       arrange: inp.arrange || f.arrange,
     }));
     toast.success(`Saved layout shown${d.layout_date ? ` · ${d.layout_date}` : ""}`);
+    // the bulletin changed since the layout was saved: it was rearranged by
+    // the Layout IDs the bulletin has now, each device with its process
+    const sync = d.bulletin_sync;
+    if (sync) {
+      const parts = [`${sync.stations} stations`];
+      if (sync.moved?.length) parts.push(`${sync.moved.length} device${sync.moved.length === 1 ? "" : "s"} moved with their process`);
+      if (sync.new_stations?.length) parts.push(`new station ${sync.new_stations.join(", ")}`);
+      if (sync.dropped?.length) parts.push(`without a station now: ${sync.dropped.map((x) => x.machine_no).join(", ")}`);
+      toast(`Layout updated to the bulletin's Layout IDs · ${parts.join(" · ")}`, { icon: "🔄", duration: 8000 });
+    }
   }
   const savedLayout = (s, id) =>
     api
@@ -289,7 +299,7 @@ export default function SewingLinePlanner() {
     scope: { id: "lp-save-layout" },
     mutationFn: (v) =>
       api
-        .post("/line-planner/erp/station-device/", { ...v.key, slot_no: v.slot_no, device: v.device, date: punchDate })
+        .post("/line-planner/erp/station-device/", { ...v.key, slot_no: v.slot_no, station_no: v.station_no, device: v.device, date: punchDate })
         .then((r) => r.data),
     onSuccess: (d, v) => {
       deviceSaves.current -= 1;
@@ -346,6 +356,7 @@ export default function SewingLinePlanner() {
       deviceMutation.mutate({
         key: layoutKey(result),
         slot_no: slotNo,
+        station_no: slot.station_no,
         label,
         note,
         before: slot,
