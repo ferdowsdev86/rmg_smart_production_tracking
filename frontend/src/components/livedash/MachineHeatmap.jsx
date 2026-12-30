@@ -110,6 +110,30 @@ function StationBadge({ no }) {
   );
 }
 
+/* One figure of the head: what it is, the number, and what it counts. */
+function Stat({ label, value, sub, title, strong = false, dark = false }) {
+  return (
+    <div className={`min-w-[112px] flex-1 px-3 py-1.5 ${dark ? "bg-slate-800" : "bg-white"}`} title={title}>
+      <div className={`text-[9.5px] font-bold uppercase tracking-wide ${dark ? "text-slate-300" : "text-slate-500"}`}>{label}</div>
+      <div className={`text-[16px] leading-tight tabular-nums ${dark ? "font-bold text-white" : strong ? "font-extrabold text-slate-900" : "font-bold text-slate-800"}`}>{value}</div>
+      {sub ? <div className={`truncate text-[10px] font-medium ${dark ? "text-slate-400" : "text-slate-500"}`}>{sub}</div> : null}
+    </div>
+  );
+}
+
+/* One band of the head: its name at the left, its chips beside it. */
+function HeadRow({ label, hint, children }) {
+  return (
+    <div className="flex flex-col gap-1 border-t border-slate-200 bg-slate-50/70 px-2.5 py-1.5 sm:flex-row sm:items-center sm:gap-2.5">
+      <div className="shrink-0 leading-tight sm:w-[116px]">
+        <div className="text-[10px] font-bold uppercase tracking-wide text-slate-600">{label}</div>
+        {hint ? <div className="hidden text-[9.5px] font-medium text-slate-400 sm:block">{hint}</div> : null}
+      </div>
+      <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">{children}</div>
+    </div>
+  );
+}
+
 /* A machine's numbers over everything it sewed — the machine lists. */
 function machineNumbers(m) {
   return {
@@ -694,7 +718,8 @@ const LEFT = { min: 264, roomy: 440, max: 460 };
 const stationKey = (plan, slot) => `${plan.floor}-${plan.line}-${slot.slot_no ?? slot.station_no}`;
 
 const FILTERS = [
-  { id: "all", label: "All" },
+  { id: "active", label: "Active now", liveOnly: true, tip: "Machines someone is punched into right now" },
+  { id: "all", label: "All", tip: "Every machine that had a punch today — and, in a style's station list, its stations without a machine" },
   { id: "running", label: "Running" },
   { id: "slow", label: "Below target" },
   { id: "idle", label: "Idle now" },
@@ -705,9 +730,11 @@ const FILTERS = [
 ];
 
 export default function MachineHeatmap({ D, shift, mach, staff, people, peopleLoading = false, compactDefault = false, styleSel = null, onStyleSel }) {
-  const [filter, setFilter] = useState("all");
+  const [filterSel, setFilter] = useState(null); // null = the default of the day shown
   const [q, setQ] = useState("");
-  const [sortBy, setSortBy] = useState("station");
+  // "line" = the machines of the line, each with its station and style;
+  // "station" = the stations of one style's layout; the rest are rankings
+  const [sortBy, setSortBy] = useState("line");
   const [compact, setCompact] = useState(compactDefault);
   const [showFuture, setShowFuture] = useState(null); // null = shown when the whole day fits
   const [showNoPunch, setShowNoPunch] = useState(false);
@@ -754,6 +781,9 @@ export default function MachineHeatmap({ D, shift, mach, staff, people, peopleLo
   // everyone signed out, or nobody punched in at all
   const live = !!shift.isToday && !!staffMap;
   const isInactive = (m) => live && !(staffMap[String(m.mid)] || []).some((r) => r.still_in);
+  // today the table opens on the machines that are active now; another day
+  // has no "now", so it lists every machine
+  const filter = filterSel && (live || !FILTERS.find((f) => f.id === filterSel)?.liveOnly) ? filterSel : live ? "active" : "all";
 
   const hours = (D.hourly || []).map((s) => ({ hour: s.hour, label: s.label }));
   const nowH = shift.nowH;
@@ -778,11 +808,12 @@ export default function MachineHeatmap({ D, shift, mach, staff, people, peopleLo
   const plans = view.plans;
   const viewStyles = useMemo(() => (view.style ? [view.style] : [...new Set(plans.map((p) => p.style))]), [view, plans]);
   const byStation = sortBy === "station" && (plans.length > 0 || view.picked);
+  const lineMode = sortBy === "line";
 
   const { items, pool, outsideCount } = useMemo(() => {
     const k = q.trim().toLowerCase();
     const matches = (m) => {
-      if (filter === "defects" ? !(m.defect > 0) : filter === "inactive" ? !isInactive(m) : filter !== "all" && m.status !== filter) return false;
+      if (filter === "defects" ? !(m.defect > 0) : filter === "inactive" ? !isInactive(m) : filter === "active" ? isInactive(m) : filter !== "all" && m.status !== filter) return false;
       if (!k) return true;
       if (String(m.mid).includes(k) || (m.operator || "").toLowerCase().includes(k)) return true;
       if ((staffMap?.[String(m.mid)] || []).some((r) => (r.name || "").toLowerCase().includes(k) || String(r.operator_id || "").toLowerCase().includes(k))) return true;
@@ -796,6 +827,30 @@ export default function MachineHeatmap({ D, shift, mach, staff, people, peopleLo
       machine: (a, b) => a.mid - b.mid,
       gap: (a, b) => (a.gap ?? Infinity) - (b.gap ?? Infinity),
     };
+    if (lineMode) {
+      // every machine of the line with the station it holds in the layout of
+      // the style it is sewing — in the order of the styles, then the stations
+      const allPlans = (D.line_station_plans || []).filter((p) => p.stations?.length);
+      const place = (m) => {
+        const rows = m.layout?.styles || [];
+        const cur = rows.find((r) => r.current) || rows[0] || null;
+        const slotOf = (p) => p.stations.find((st) => st.machine_no === m.mid) || null;
+        let plan;
+        if (cur) {
+          const same = allPlans.filter((p) => sameStyle(p.style, cur.style));
+          plan = same.find(slotOf) || (same.length === 1 ? same[0] : null);
+        } else plan = allPlans.find((p) => p.default !== false && slotOf(p)) || allPlans.find(slotOf) || null;
+        // one name per style: the one its card in the head carries
+        const rank = styleTabs.findIndex((st) => sameStyle(st.style, cur?.style || plan?.style));
+        const styleName = rank >= 0 ? styleLabel(styleTabs[rank]) : cur ? styleLabel(cur) : plan ? styleLabel(plan) : "";
+        return { cur, plan, slot: plan ? slotOf(plan) : null, styleName, rank: rank < 0 ? 999 : rank };
+      };
+      const list = baseMachines
+        .filter(matches)
+        .map((m) => ({ kind: "machine", line: true, m, n: machineNumbers(m), ...place(m) }))
+        .sort((a, b) => a.rank - b.rank || (a.slot?.station_no ?? 9999) - (b.slot?.station_no ?? 9999) || a.m.mid - b.m.mid);
+      return { items: list, pool: baseMachines, outsideCount: 0 };
+    }
     if (!byStation) {
       const list = baseMachines.filter(matches).sort(sorters[sortBy] || sorters.total);
       return { items: list.map((m) => ({ kind: "machine", m, n: machineNumbers(m) })), pool: baseMachines, outsideCount: 0 };
@@ -837,13 +892,14 @@ export default function MachineHeatmap({ D, shift, mach, staff, people, peopleLo
       for (const x of outside) if (matches(x.m)) out.push(x);
     }
     return { items: out, pool: listed ? [...placed, ...outside.map((x) => x.m)] : placed, outsideCount: outside.length };
-  }, [baseMachines, mach.machines, mach.machineHourTarget, plans, viewStyles, byStation, showOutside, filter, q, sortBy, staffMap, live]);
+  }, [baseMachines, mach.machines, mach.machineHourTarget, plans, viewStyles, byStation, lineMode, styleTabs, D.line_station_plans, showOutside, filter, q, sortBy, staffMap, live]);
 
   // the filter chips count the machines the table can list
   const counts = useMemo(() => {
     const c = { all: pool.length, defects: pool.filter((m) => m.defect > 0).length };
     for (const f of ["running", "slow", "idle", "down", "notstarted"]) c[f] = pool.filter((m) => m.status === f).length;
     c.inactive = pool.filter((m) => isInactive(m)).length;
+    c.active = pool.length - c.inactive;
     return c;
   }, [pool, staffMap, live]);
 
@@ -858,12 +914,17 @@ export default function MachineHeatmap({ D, shift, mach, staff, people, peopleLo
   const pillH = compact ? "h-[20px]" : "h-[26px]";
 
   // people of a row: a layout station, or a machine outside the layout
-  const infoFor = (item) => (item.slot && people?.stations ? people.stations[stationKey(item.plan, item.slot)] || null : null);
-  const othersFor = (mid) => (people?.machines ? people.machines[String(mid)] || null : null);
+  // (the line's machine list has each machine in the layout of its own style)
+  const peopleOf = (item) => (item.line ? (item.plan ? people?.by_plan?.[`${item.plan.floor}:${item.plan.line}:${item.plan.obm_id}`] : null) || null : people);
+  const infoFor = (item) => (item.slot ? peopleOf(item)?.stations?.[stationKey(item.plan, item.slot)] || null : null);
+  const othersFor = (item) => (item.line && !item.plan ? people : peopleOf(item))?.machines?.[String(item.m.mid)] || null;
   const peopleStats = useMemo(() => {
-    if (!people?.stations) return null;
+    const seen = lineMode
+      ? (people?.by_plan ? items.filter((i) => i.kind === "machine" && i.slot).map(infoFor).filter(Boolean) : null)
+      : people?.stations ? Object.values(people.stations) : null;
+    if (!seen) return null;
     const c = { manned: 0, same: 0, noSkill: 0, absent: 0 };
-    for (const v of Object.values(people.stations)) {
+    for (const v of seen) {
       if (v.working?.length) {
         c.manned += 1;
         if (v.working.some((w) => w.is_assigned)) c.same += 1;
@@ -872,7 +933,8 @@ export default function MachineHeatmap({ D, shift, mach, staff, people, peopleLo
       if (v.assigned && !v.assigned.present) c.absent += 1;
     }
     return c;
-  }, [people]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [people, lineMode, items]);
 
   const summary = D.machine_eff_summary || null;
   const manyStyles = (summary?.styles?.length || 0) > 1;
@@ -904,7 +966,8 @@ export default function MachineHeatmap({ D, shift, mach, staff, people, peopleLo
             <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="machine / operator / process" className="w-36 border-0 p-0 text-[11px] focus:outline-none" />
           </label>
           <select value={sortBy} onChange={(e) => setSortBy(e.target.value)} className="rounded-md border border-slate-200 px-1 py-0.5 text-[11px]">
-            <option value="station">Station (line layout)</option>
+            <option value="line">Line · all styles</option>
+            <option value="station">Stations of one style</option>
             <option value="total">Total ▼</option>
             <option value="gap">Most behind target</option>
             <option value="eff">Efficiency</option>
@@ -931,132 +994,155 @@ export default function MachineHeatmap({ D, shift, mach, staff, people, peopleLo
         </div>
       }
     >
-      {/* summary filter chips + line working-hour totals */}
-      <div className="mb-2 flex flex-wrap items-center gap-1.5">
-        {FILTERS.filter((f) => !f.liveOnly || live).map((f) => (
-          <button
-            key={f.id}
-            type="button"
-            onClick={() => setFilter(f.id)}
-            className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold transition ${filter === f.id ? "bg-slate-800 text-white" : "bg-slate-100 text-slate-600 hover:bg-slate-200"}`}
-          >
-            {f.label} {counts[f.id] ?? 0}
-          </button>
-        ))}
-        {noPunchCount > 0 ? (
-          <button
-            type="button"
-            onClick={() => setShowNoPunch(!showNoPunch)}
-            className={`rounded-full border border-dashed px-2.5 py-0.5 text-[11px] font-bold transition ${showNoPunch ? "border-slate-500 bg-slate-600 text-white" : "border-slate-300 bg-white text-slate-400 hover:text-slate-600"}`}
-            title={showNoPunch ? "Hide machines without a punch today" : "Show machines without a punch today"}
-          >
-            {showNoPunch ? "Hide" : "+"} {noPunchCount} no punch
-          </button>
-        ) : null}
-        {byStation && plans.length > 0 && outsideCount > 0 ? (
-          <button
-            type="button"
-            onClick={() => setShowOutside(!showOutside)}
-            className={`rounded-full border border-dashed px-2.5 py-0.5 text-[11px] font-bold transition ${showOutside ? "border-amber-500 bg-amber-600 text-white" : "border-amber-300 bg-white text-amber-700 hover:bg-amber-50"}`}
-            title={`${outsideCount} machine${outsideCount > 1 ? "s" : ""} sewed ${viewLabel} without being placed in its line layout — ${showOutside ? "hide them" : "list them below the stations"}`}
-          >
-            {showOutside ? "Hide" : "+"} {outsideCount} outside layout
-          </button>
-        ) : null}
-        {staff?.totals?.staff ? (
-          <span className="ml-auto inline-flex flex-wrap items-center gap-x-2 rounded-lg bg-indigo-50 px-2.5 py-1 text-[11px] font-semibold text-indigo-900 ring-1 ring-indigo-100 tabular-nums">
-            <span>Staff {staff.totals.staff}</span>
-            {staff.totals.machines ? (
-              <>
-                <span className="text-indigo-300">|</span>
-                <span>Active W/S {staff.totals.machines}</span>
-              </>
-            ) : null}
-            <span className="text-indigo-300">|</span>
-            <span>Working {staff.totals.working_display}</span>
-            <span className="text-indigo-300">|</span>
-            <span>Break {staff.totals.break_display} (1h/W-S)</span>
-            <span className="text-indigo-300">|</span>
-            <span className="font-bold">Man Hour {staff.totals.actual_display}</span>
-          </span>
-        ) : null}
-      </div>
-
-      {/* styles sewn today + whether each has a line layout to value it */}
-      {styleTabs.length ? (
-        <div className="mb-2 flex flex-wrap items-center gap-1.5 text-[10.5px]">
-          <span className="font-bold uppercase tracking-wide text-slate-400" title={styleTabs.length > 1 ? "Click a style to list its stations" : undefined}>
-            {styleTabs.length > 1 ? `${styleTabs.length} styles today · click one` : "Style today"}
-          </span>
-          {styleTabs.map((st) => {
-            const on = byStation && viewStyles.some((v) => sameStyle(v, st.style));
-            const tone = on
-              ? "bg-indigo-600 text-white ring-indigo-600"
-              : st.has_layout
-                ? "bg-indigo-50 text-indigo-900 ring-indigo-100 hover:ring-indigo-400"
-                : "bg-amber-50 text-amber-900 ring-amber-200 hover:ring-amber-400";
-            // the layout was saved under another name of the same garment
-            const viaOther = st.has_layout && st.sewn_as?.length ? st.style : null;
-            const tip = st.has_layout
-              ? `${st.mapped_machines} of the ${st.machines} machines that sewed this style are placed in its line layout — the others have no process SMV${viaOther ? ` · valued with the layout saved for ${viaOther}${st.match === "colour" ? " — the same article in another colour" : " — the same style under another name"}` : ""}`
-              : "No line layout saved for this style — save one to get process SMV, target and efficiency";
-            return (
-              <span key={st.style} className={`inline-flex items-stretch overflow-hidden rounded-md ring-1 ${tone}`}>
-                <button
-                  type="button"
-                  aria-pressed={on}
-                  onClick={() => {
-                    setSortBy("station");
-                    onStyleSel?.(st.style);
-                  }}
-                  className="inline-flex items-center gap-1.5 px-2 py-0.5"
-                  title={`${tip} · click to list ${st.has_layout ? "the stations of this style" : "the machines that sewed it"}`}
-                >
-                  <span className="font-bold">{styleLabel(st)}</span>
-                  <span className="tabular-nums">{fmt(st.pcs)} pcs</span>
-                  <span className="font-semibold">{st.has_layout ? `${viaOther && st.match === "colour" ? "layout of another colour" : "layout"} · ${st.mapped_machines}/${st.machines} machines` : "no layout saved"}</span>
-                </button>
-                {st.obm_id ? (
-                  <Link to={`/line-layout?style=${st.obm_id}`} className={`inline-flex items-center border-l px-1 ${on ? "border-indigo-400 hover:bg-indigo-700" : st.has_layout ? "border-indigo-200 hover:bg-white" : "border-amber-300 hover:bg-white"}`} title="Open the line layout of this style" aria-label={`Open the line layout of ${st.style}`}>
-                    <ExternalLink className="h-3 w-3" />
-                  </Link>
-                ) : null}
-              </span>
-            );
-          })}
-          {peopleStats?.manned ? (
+      {/* The head, one kind of information per band: the day's figures, then
+          which machines are listed, the styles sewn, and the people. */}
+      <div className="mb-2 overflow-hidden rounded-lg ring-1 ring-slate-200">
+        <div className="flex flex-wrap gap-px bg-slate-200">
+          <Stat
+            label={live ? "Machines active" : "Machines"}
+            value={live ? counts.active : counts.all}
+            sub={live ? `of ${counts.all} punched today` : "punched that day"}
+            title={live ? "Machines someone is punched into right now, of the machines that had a punch today" : "Machines that had a punch that day"}
+          />
+          {staff?.totals?.staff ? (
             <>
-              <span className="rounded-md bg-slate-100 px-2 py-0.5 font-semibold text-slate-700" title="Stations of the layout where the person working is the one the Operation Bulletin assigns">
-                Assigned person on station <span className="font-bold tabular-nums">{peopleStats.same}/{peopleStats.manned}</span>
-              </span>
-              {peopleStats.noSkill ? (
-                <span className="rounded-md bg-rose-50 px-2 py-0.5 font-semibold text-rose-800 ring-1 ring-rose-200" title="Stations where someone working has no skill for the process in the skill matrix">
-                  ✕ Working without the skill <span className="font-bold tabular-nums">{peopleStats.noSkill}</span>
-                </span>
-              ) : null}
-              {peopleStats.absent ? (
-                <span className="rounded-md bg-amber-50 px-2 py-0.5 font-semibold text-amber-900 ring-1 ring-amber-200" title="Assigned people who have not punched into any machine today">
-                  Assigned but not punched in <span className="font-bold tabular-nums">{peopleStats.absent}</span>
-                </span>
-              ) : null}
+              <Stat label="Staff" value={staff.totals.staff} sub={staff.totals.machines ? `${staff.totals.machines} active work stations` : null} title="People who punched in today, and the work stations (machines) they are on" />
+              <Stat label="Working" value={staff.totals.working_display} sub="punch in → out" title="Time between punch in and punch out, all staff together" />
+              <Stat label="Break" value={staff.totals.break_display} sub="1h per work station" title="Break taken off the working time: one hour for each work station" />
+              <Stat label="Man hour" value={staff.totals.actual_display} sub="working − break" title="Working time less the break" strong />
             </>
-          ) : peopleLoading ? (
-            <span className="text-slate-400">loading people &amp; skills…</span>
           ) : null}
           {summary?.eff_pct != null ? (
-            <span className="ml-auto rounded-md bg-slate-800 px-2 py-0.5 font-bold tabular-nums text-white" title={`Earned ${fmt(summary.earned_min)} min ÷ worked ${fmt(summary.worked_min)} min over the ${summary.machines} machines that have a layout process`}>
-              Machine efficiency {summary.eff_pct}%
-            </span>
+            <Stat
+              label="Machine efficiency"
+              value={`${summary.eff_pct}%`}
+              sub={`${summary.machines} machines with a process`}
+              title={`Earned ${fmt(summary.earned_min)} min ÷ worked ${fmt(summary.worked_min)} min over the ${summary.machines} machines that have a layout process`}
+              dark
+            />
           ) : null}
         </div>
-      ) : null}
+
+        <HeadRow label="Machines" hint="which ones are listed">
+          {FILTERS.filter((f) => !f.liveOnly || live).map((f) => (
+            <button
+              key={f.id}
+              type="button"
+              aria-pressed={filter === f.id}
+              onClick={() => setFilter(f.id)}
+              title={f.tip}
+              className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold transition ${filter === f.id ? "bg-slate-800 text-white" : "bg-white text-slate-600 ring-1 ring-slate-200 hover:bg-slate-100"}`}
+            >
+              {f.label} <span className="tabular-nums">{counts[f.id] ?? 0}</span>
+            </button>
+          ))}
+          {noPunchCount > 0 ? (
+            <button
+              type="button"
+              onClick={() => setShowNoPunch(!showNoPunch)}
+              className={`rounded-full border border-dashed px-2.5 py-0.5 text-[11px] font-bold transition ${showNoPunch ? "border-slate-500 bg-slate-600 text-white" : "border-slate-300 bg-white text-slate-400 hover:text-slate-600"}`}
+              title={showNoPunch ? "Hide machines without a punch today" : "Show machines without a punch today"}
+            >
+              {showNoPunch ? "Hide" : "+"} {noPunchCount} no punch
+            </button>
+          ) : null}
+          {byStation && plans.length > 0 && outsideCount > 0 ? (
+            <button
+              type="button"
+              onClick={() => setShowOutside(!showOutside)}
+              className={`rounded-full border border-dashed px-2.5 py-0.5 text-[11px] font-bold transition ${showOutside ? "border-amber-500 bg-amber-600 text-white" : "border-amber-300 bg-white text-amber-700 hover:bg-amber-50"}`}
+              title={`${outsideCount} machine${outsideCount > 1 ? "s" : ""} sewed ${viewLabel} without being placed in its line layout — ${showOutside ? "hide them" : "list them below the stations"}`}
+            >
+              {showOutside ? "Hide" : "+"} {outsideCount} outside layout
+            </button>
+          ) : null}
+        </HeadRow>
+
+        {styleTabs.length ? (
+          <HeadRow label={`${styleTabs.length > 1 ? "Styles" : "Style"} ${shift.isToday ? "today" : "that day"}${styleTabs.length > 1 ? ` · ${styleTabs.length}` : ""}`} hint="click one for its stations">
+            <button
+              type="button"
+              aria-pressed={lineMode}
+              onClick={() => setSortBy("line")}
+              className={`rounded-lg px-2 py-1 text-left leading-tight ring-1 ${lineMode ? "bg-slate-800 text-white ring-slate-800" : "bg-white text-slate-700 ring-slate-200 hover:ring-slate-400"}`}
+              title="Every machine of the line, each with the station and the style it is sewing"
+            >
+              <span className="block text-[11.5px] font-bold">All styles</span>
+              <span className={`block text-[10px] font-semibold tabular-nums ${lineMode ? "text-slate-300" : "text-slate-500"}`}>
+                {fmt(styleTabs.reduce((a, st) => a + (Number(st.pcs) || 0), 0))} pcs · the line&apos;s machines
+              </span>
+            </button>
+            {styleTabs.map((st) => {
+              const on = byStation && viewStyles.some((v) => sameStyle(v, st.style));
+              const tone = on
+                ? "bg-indigo-600 text-white ring-indigo-600"
+                : st.has_layout
+                  ? "bg-white text-indigo-900 ring-indigo-200 hover:ring-indigo-400"
+                  : "bg-amber-50 text-amber-900 ring-amber-200 hover:ring-amber-400";
+              // the layout was saved under another name of the same garment
+              const viaOther = st.has_layout && st.sewn_as?.length ? st.style : null;
+              const tip = st.has_layout
+                ? `${st.mapped_machines} of the ${st.machines} machines that sewed this style are placed in its line layout — the others have no process SMV${viaOther ? ` · valued with the layout saved for ${viaOther}${st.match === "colour" ? " — the same article in another colour" : " — the same style under another name"}` : ""}`
+                : "No line layout saved for this style — save one to get process SMV, target and efficiency";
+              return (
+                <span key={st.style} className={`inline-flex items-stretch overflow-hidden rounded-lg ring-1 ${tone}`}>
+                  <button
+                    type="button"
+                    aria-pressed={on}
+                    onClick={() => {
+                      setSortBy("station");
+                      onStyleSel?.(st.style);
+                    }}
+                    className="px-2 py-1 text-left leading-tight"
+                    title={`${tip} · click to list ${st.has_layout ? "the stations of this style" : "the machines that sewed it"}`}
+                  >
+                    <span className="block text-[11.5px] font-bold">{styleLabel(st)}</span>
+                    <span className={`block text-[10px] font-semibold tabular-nums ${on ? "text-indigo-100" : st.has_layout ? "text-slate-500" : "text-amber-800"}`}>
+                      {fmt(st.pcs)} pcs · {st.has_layout ? `${viaOther && st.match === "colour" ? "layout of another colour" : "layout"} · ${st.mapped_machines}/${st.machines} machines` : "no layout saved"}
+                    </span>
+                  </button>
+                  {st.obm_id ? (
+                    <Link to={`/line-layout?style=${st.obm_id}`} className={`inline-flex items-center border-l px-1.5 ${on ? "border-indigo-400 hover:bg-indigo-700" : st.has_layout ? "border-indigo-200 hover:bg-indigo-50" : "border-amber-300 hover:bg-white"}`} title="Open the line layout of this style" aria-label={`Open the line layout of ${styleLabel(st)}`}>
+                      <ExternalLink className="h-3 w-3" />
+                    </Link>
+                  ) : null}
+                </span>
+              );
+            })}
+          </HeadRow>
+        ) : null}
+
+        {peopleStats?.manned || peopleLoading ? (
+          <HeadRow label="People" hint="against the bulletin">
+            {peopleStats?.manned ? (
+              <>
+                <span className="rounded-md bg-white px-2 py-0.5 text-[11px] font-semibold text-slate-700 ring-1 ring-slate-200" title="Stations of the layout where the person working is the one the Operation Bulletin assigns">
+                  Assigned person on station <span className="font-bold tabular-nums">{peopleStats.same}/{peopleStats.manned}</span>
+                </span>
+                {peopleStats.noSkill ? (
+                  <span className="rounded-md bg-rose-50 px-2 py-0.5 text-[11px] font-semibold text-rose-800 ring-1 ring-rose-200" title="Stations where someone working has no skill for the process in the skill matrix">
+                    ✕ Working without the skill <span className="font-bold tabular-nums">{peopleStats.noSkill}</span>
+                  </span>
+                ) : null}
+                {peopleStats.absent ? (
+                  <span className="rounded-md bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-900 ring-1 ring-amber-200" title="Assigned people who have not punched into any machine today">
+                    Assigned but not punched in <span className="font-bold tabular-nums">{peopleStats.absent}</span>
+                  </span>
+                ) : null}
+              </>
+            ) : (
+              <span className="text-[11px] text-slate-400">loading people &amp; skills…</span>
+            )}
+          </HeadRow>
+        ) : null}
+      </div>
 
       <div ref={wrapRef} className="overflow-auto rounded-lg ring-1 ring-slate-200" style={{ maxHeight: "72vh", "--station-w": `${leftPx}px` }}>
         <table className="min-w-full border-separate border-spacing-0 text-center tabular-nums">
           <thead className="sticky top-0 z-20">
             <tr className="whitespace-nowrap text-[10px] font-bold uppercase text-slate-500">
               <th className="sticky left-0 z-30 border-b border-r border-slate-200 bg-slate-50 px-2 py-1.5 text-left" title="Station and machine, the process the line layout puts there, who the bulletin assigns and who is working — with their skill">
-                Station · process · people
+                {lineMode ? "Station · machine · style · process · people" : "Station · process · people"}
               </th>
               {visibleHours.map((h) => (
                 <th key={h.hour} className={`border-b border-slate-200 px-0.5 py-1.5 ${hourState(h.hour) === "now" ? "bg-blue-50 text-blue-700" : hourState(h.hour) === "future" ? "bg-slate-50 text-slate-400" : "bg-slate-50"}`}>
@@ -1204,7 +1290,7 @@ export default function MachineHeatmap({ D, shift, mach, staff, people, peopleLo
                   ? `Signed out${lastOut ? ` ${lastOut}` : ""} · made ${fmt(m.total)} pcs while active`
                   : "No punch today → check operator";
               const info = infoFor(item);
-              const others = slot ? null : othersFor(m.mid);
+              const others = slot ? null : othersFor(item);
               const styleRows = m.layout?.styles || [];
               const fromLayout = n.fromLayout;
               // in station order the station's own process leads, then the
@@ -1230,7 +1316,7 @@ export default function MachineHeatmap({ D, shift, mach, staff, people, peopleLo
               const canOpen = !!info || (!!slot && otherStyles.length > 0);
               const opened = canOpen && isOpen(rowKey);
               // the roomy table has the process on the station line itself
-              const inline = wide && !!slot && (procLines[0]?.operations || []).length <= 1;
+              const inline = wide && !!slot && !item.line && (procLines[0]?.operations || []).length <= 1;
               const outside = outsideNote(pp.lead, info, others);
               // the other styles this machine sewed today: a count on the row, the
               // styles in the opened row (the phone lists them below instead)
@@ -1245,19 +1331,47 @@ export default function MachineHeatmap({ D, shift, mach, staff, people, peopleLo
                   +{otherStyles.length} style{otherStyles.length > 1 ? "s" : ""}
                 </button>
               ) : null;
+              const outsideEl = outside ? (
+                <span className={`hidden min-w-0 items-center gap-1 whitespace-nowrap text-[9px] leading-[14px] md:flex ${outside.cls}`} title={outside.tip}>
+                  <ClipboardCheck className="h-3 w-3 shrink-0" aria-hidden="true" />
+                  <span className="truncate">{outside.text}</span>
+                </span>
+              ) : null;
+              // the line list keeps line one for station · machine · style: where
+              // the bulletin has the person stands beside the process instead
+              const besideProcess = item.line && !!outsideEl;
               return (
                 <tr key={m.mid} className={cellText}>
                   <td className={`sticky left-0 z-10 border-b border-r border-slate-200 px-2 py-1 text-left align-middle ${idleNow ? "bg-slate-50" : "bg-white"}`}>
                     <div className={leftW}>
                       {/* station · machine · is anyone on it now · (process) · other styles · the assigned person's opener */}
                       <div className="flex min-w-0 items-center gap-1 leading-[16px]">
-                        <button type="button" onClick={open} className={`flex min-w-0 items-center gap-1.5 hover:text-blue-700 ${inline ? "shrink-0" : ""}`} title="Open the machine: every hour and everyone who punched in">
-                          {slot ? <StationBadge no={slot.station_no} /> : null}
+                        <button type="button" onClick={open} className={`flex min-w-0 items-center hover:text-blue-700 ${item.line ? "gap-1" : "gap-1.5"} ${inline ? "shrink-0" : ""}`} title="Open the machine: every hour and everyone who punched in">
+                          {slot ? (
+                            <StationBadge no={slot.station_no} />
+                          ) : item.line ? (
+                            <span className="shrink-0 rounded bg-amber-100 px-1 text-[10px] font-bold text-amber-800" title={item.plan ? `M${m.mid} is not placed on a station in the line layout of ${item.styleName}` : "No saved line layout holds this machine for the style it is sewing"}>
+                              St —
+                            </span>
+                          ) : null}
                           <span className="shrink-0 text-[12px] font-bold text-slate-800">M{m.mid}</span>
+                          {item.line ? (
+                            <span
+                              className={`min-w-0 truncate rounded px-0.5 text-[9.5px] font-bold leading-[15px] tracking-tight ring-1 2xl:px-1 2xl:text-[10px] 2xl:tracking-normal ${item.cur ? "bg-indigo-50 text-indigo-800 ring-indigo-100" : "bg-slate-50 text-slate-500 ring-slate-200"}`}
+                              title={item.cur ? `Sewing ${item.styleName} now${item.plan && !sameStyle(item.plan.style, item.styleName) ? ` — station from the layout saved for ${item.plan.style}` : ""}` : item.styleName ? `No piece scanned today — placed in the layout of ${item.styleName}` : "No piece scanned today"}
+                            >
+                              {item.styleName || "no style scanned"}
+                            </span>
+                          ) : null}
                           {live ? (
                             idleNow ? (
                               <span className="truncate rounded bg-slate-200 px-1 text-[9px] font-bold uppercase tracking-wide text-slate-600" title={staffRows.length ? "Everyone signed out of this machine" : "No one punched into this machine today"}>
                                 Inactive{staffRows.length ? (lastOut ? ` · out ${lastOut}` : "") : " · no punch"}
+                              </span>
+                            ) : item.line ? (
+                              <span className="inline-flex shrink-0 items-center" title="Active — someone is punched into this machine now">
+                                <span className="h-2 w-2 animate-pulse rounded-full bg-emerald-500" />
+                                <span className="sr-only">Active</span>
                               </span>
                             ) : (
                               <span className="inline-flex shrink-0 items-center gap-0.5 rounded bg-emerald-50 px-1 text-[9px] font-bold uppercase tracking-wide text-emerald-700" title="Someone is punched into this machine now">
@@ -1267,23 +1381,22 @@ export default function MachineHeatmap({ D, shift, mach, staff, people, peopleLo
                           ) : null}
                         </button>
                         {inline ? <ProcessInline row={procLines[0]} /> : <span className="min-w-0 flex-1" />}
-                        {outside ? (
-                          <span className={`hidden min-w-0 items-center gap-1 whitespace-nowrap text-[9px] leading-[14px] md:flex ${outside.cls}`} title={outside.tip}>
-                            <ClipboardCheck className="h-3 w-3 shrink-0" aria-hidden="true" />
-                            <span className="truncate">{outside.text}</span>
-                          </span>
-                        ) : null}
-                        {inline ? null : stylesChip}
+                        {item.line ? null : outsideEl}
+                        {inline || item.line ? null : stylesChip}
                         {info ? <AssignedToggle pp={pp} live={live} open={opened} onToggle={() => toggleRow(rowKey)} label={slot ? `Station ${slot.station_no}` : `M${m.mid}`} /> : null}
                       </div>
                       {/* what the line layout has this machine sewing: process + SMV */}
                       {inline
                         ? null
                         : procLines.slice(0, 2).map((row, i) => (
-                            <div key={row.style} className={i ? "md:hidden" : ""}>
-                              <ProcessLine row={row} showStyle={i > 0 || (!slot && (manyStyles || procLines.length > 1))} showStation={!slot} />
+                            <div key={row.style} className={i ? "md:hidden" : besideProcess ? "flex min-w-0 items-center gap-1.5" : ""}>
+                              <div className={!i && besideProcess ? "min-w-0 flex-1" : "contents"}>
+                                <ProcessLine row={row} showStyle={i > 0 || (!slot && !item.line && (manyStyles || procLines.length > 1))} showStation={!slot && !item.line} />
+                              </div>
+                              {!i && besideProcess ? outsideEl : null}
                             </div>
                           ))}
+                      {besideProcess && !procLines.length ? <div className="flex min-w-0">{outsideEl}</div> : null}
                       {procLines.length > 2 ? (
                         <button type="button" onClick={open} className="text-[9.5px] font-semibold text-blue-600 hover:underline md:hidden">
                           +{procLines.length - 2} more style{procLines.length > 3 ? "s" : ""}
@@ -1291,7 +1404,7 @@ export default function MachineHeatmap({ D, shift, mach, staff, people, peopleLo
                       ) : null}
                       {/* who is on the machine; the assigned person is in the opened row */}
                       <div className="mt-0.5 hidden md:block">
-                        <PeopleRow pp={pp} live={live} compact={compact} wide={wide} onMore={open} tail={inline ? stylesChip : null} />
+                        <PeopleRow pp={pp} live={live} compact={compact} wide={wide} onMore={open} tail={inline || item.line ? stylesChip : null} />
                         {opened ? <RowDetails pp={pp} info={info} live={live} otherStyles={otherStyles} /> : null}
                       </div>
                       <button type="button" onClick={open} className="block md:hidden" aria-label="People on this machine">
@@ -1349,7 +1462,7 @@ export default function MachineHeatmap({ D, shift, mach, staff, people, peopleLo
           </tbody>
           <tfoot className="sticky bottom-0 z-20">
             <tr className={`${cellText} font-bold`}>
-              <td className="sticky left-0 z-30 border-r border-t-2 border-slate-300 bg-slate-100 px-2 py-1 text-left text-slate-700">{byStation ? <span className="block max-w-[var(--station-w)] truncate">TOTAL · {viewLabel}</span> : "LINE TOTAL"}</td>
+              <td className="sticky left-0 z-30 border-r border-t-2 border-slate-300 bg-slate-100 px-2 py-1 text-left text-slate-700">{byStation ? <span className="block max-w-[var(--station-w)] truncate">TOTAL · {viewLabel}</span> : lineMode ? `TOTAL · ${listedRows.length} machine${listedRows.length === 1 ? "" : "s"} listed` : "LINE TOTAL"}</td>
               {visibleHours.map((h, i) => (
                 <td key={h.hour} className="border-t-2 border-slate-300 bg-slate-100 px-0.5 text-slate-800">{hourTotals[i] || "·"}</td>
               ))}
@@ -1367,7 +1480,7 @@ export default function MachineHeatmap({ D, shift, mach, staff, people, peopleLo
       </div>
 
       <p className="mt-1.5 text-[10px] leading-snug text-slate-400">
-        Station order lists one style at a time: only the stations of its saved line layout (<span className="font-semibold text-slate-500">St</span> = station), each with its process and SMV, and only that style's pieces — click a style above to switch. A machine that sewed the style without being in its layout stays behind <span className="font-semibold text-slate-500">+ outside layout</span>; a grey 0 = the machine made another style in that hour. The other sort orders list every machine with all its styles.{" "}
+The table opens on the machines that are <span className="font-semibold text-slate-500">active now</span> — each row has its station, machine and the style it is sewing on one line, with the pieces of everything it sewed today; <span className="font-semibold text-slate-500">All</span> adds the machines that signed out. Click a style above for the stations of its layout. That station list shows one style at a time: only the stations of its saved line layout (<span className="font-semibold text-slate-500">St</span> = station), each with its process and SMV, and only that style's pieces — click a style above to switch. A machine that sewed the style without being in its layout stays behind <span className="font-semibold text-slate-500">+ outside layout</span>; a grey 0 = the machine made another style in that hour. The other sort orders list every machine with all its styles.{" "}
         Each station lists who is on the machine — the one leading it (punched in now, most pieces) in full, the others as small faces beside the name (click them for everyone): <span className="font-semibold text-slate-500">Active</span> = punched into the machine now, <span className="font-semibold text-slate-500">Left</span> = signed out (in → out time, worked time and own pieces stay listed); a machine nobody is punched into is <span className="font-semibold text-slate-500">Inactive</span>; the skill badge is from the skill matrix for that process (✓ skilled · ≈ similar skill · ✕ no skill · ? not graded).{" "}
         The button at the end of a station's line <span className="font-semibold text-slate-500"><ClipboardCheck className="inline h-3 w-3 text-indigo-600" /> ▾</span> opens the person the Operation Bulletin assigns to it (<span className="font-semibold text-slate-500">Show assigned</span> opens every row): <span className="font-semibold text-slate-500">✓</span> = the same person is on the machine, a face ringed amber = at another machine, ringed red = no punch; <span className="font-semibold text-slate-500">+1 style</span> = the machine also sewed another style, listed in the opened row.{" "}
         <span className="font-semibold text-slate-500">Target</span> = hour target × hours worked so far; <span className="font-semibold text-slate-500">± Target</span> = total − target (red = behind, green = ahead).{" "}

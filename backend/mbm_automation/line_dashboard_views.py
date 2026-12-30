@@ -1426,7 +1426,7 @@ _PEOPLE_CACHE_TTL_SECONDS = 60.0
 
 
 class FloorOverviewPeopleView(APIView):
-    """GET /api/automation/floor_overview_people/?date=&plans=FLOOR:LINE:OBM[,…]
+    """GET /api/automation/floor_overview_people/?date=&plans=FLOOR:LINE:OBM[,…]&each=…
 
     For the line layouts the dashboard lists its machines by (``plans`` =
     ``line_station_plans`` of floor_overview): per station the employee the
@@ -1435,6 +1435,11 @@ class FloorOverviewPeopleView(APIView):
     skill for the process. Machines outside the layout list their people
     with the station the bulletin assigns them to. Unit-scoped: only lines
     of the active unit and bulletins it may see are answered.
+
+    ``each`` (same form as ``plans``) asks for the same answer of every
+    layout on its own, under ``by_plan["FLOOR:LINE:OBM"]`` — for the list of
+    the line's machines, where every machine stands in the layout of the
+    style it is sewing.
     """
 
     def get(self, request):
@@ -1448,15 +1453,21 @@ class FloorOverviewPeopleView(APIView):
 
         on_date = _parse_on_date(request.query_params.get("date"))
         own_lines = {(int(f), int(ln)) for f, ln in unit_line_keys()}
-        wanted: list[tuple[int, int, int]] = []
-        for part in str(request.query_params.get("plans") or "").split(","):
-            bits = part.strip().split(":")
-            try:
-                floor, line_no, obm_id = (int(b) for b in bits)
-            except ValueError:
-                continue
-            if (floor, line_no) in own_lines and (floor, line_no, obm_id) not in wanted:
-                wanted.append((floor, line_no, obm_id))
+
+        def asked(name: str) -> list[tuple[int, int, int]]:
+            out: list[tuple[int, int, int]] = []
+            for part in str(request.query_params.get(name) or "").split(","):
+                bits = part.strip().split(":")
+                try:
+                    floor, line_no, obm_id = (int(b) for b in bits)
+                except ValueError:
+                    continue
+                if (floor, line_no) in own_lines and (floor, line_no, obm_id) not in out:
+                    out.append((floor, line_no, obm_id))
+            return out
+
+        wanted = asked("plans")
+        each = asked("each")[:12]
 
         try:
             staff = staff_punch_summary(on_date)[0]
@@ -1467,42 +1478,52 @@ class FloorOverviewPeopleView(APIView):
         punched = tuple(
             sorted((str(mid), str(r.get("operator_id"))) for mid, rows in staff.items() for r in rows)
         )
-        cache_key = (current_unit_id() or 0, on_date.isoformat(), tuple(wanted), punched)
+        cache_key = (current_unit_id() or 0, on_date.isoformat(), tuple(wanted), tuple(each), punched)
         hit = _PEOPLE_CACHE.get(cache_key)
         if hit and (_time.time() - hit[0]) < _PEOPLE_CACHE_TTL_SECONDS:
             return Response(hit[1])
 
         index = _me.build_index(
-            _me.load_layout_rows({(f, ln) for f, ln, _ in wanted}, on_date)
+            _me.load_layout_rows({(f, ln) for f, ln, _ in [*wanted, *each]}, on_date)
         )
-        plans = []
         row_employees: dict[int, dict] = {}
-        for floor, line_no, obm_id in wanted:
-            entry = next(
-                (e for (f, ln, _s), e in index.items()
-                 if (f, ln) == (floor, line_no) and e["obm_id"] == obm_id),
-                None,
-            )
-            if entry is None:
-                continue
-            plans.append({"floor": floor, "line": line_no, "obm_id": obm_id,
-                          "style": entry["style_no"], "stations": entry["slots"]})
-            if obm_id not in row_employees:
-                try:
-                    ok = erp_data.get_style(obm_id)  # the active unit's bulletin only
-                    row_employees[obm_id] = erp_bulletin.row_employees(obm_id) if ok else {}
-                except Exception:
-                    row_employees[obm_id] = {}
 
-        payload = station_people.build(
-            plans=plans,
-            row_employees=row_employees,
-            staff=staff,
-            hr_for_uid=lookup_hr_profile,
-            hr_for_associate=lookup_hr_profile_by_associate,
-            skill_profile=lookup_skill_profile,
-            match=match_slot,
-        )
+        def plans_of(keys) -> list[dict]:
+            plans = []
+            for floor, line_no, obm_id in keys:
+                entry = next(
+                    (e for (f, ln, _s), e in index.items()
+                     if (f, ln) == (floor, line_no) and e["obm_id"] == obm_id),
+                    None,
+                )
+                if entry is None:
+                    continue
+                plans.append({"floor": floor, "line": line_no, "obm_id": obm_id,
+                              "style": entry["style_no"], "stations": entry["slots"]})
+                if obm_id not in row_employees:
+                    try:
+                        ok = erp_data.get_style(obm_id)  # the active unit's bulletin only
+                        row_employees[obm_id] = erp_bulletin.row_employees(obm_id) if ok else {}
+                    except Exception:
+                        row_employees[obm_id] = {}
+            return plans
+
+        def build(plans: list[dict]) -> dict:
+            return station_people.build(
+                plans=plans,
+                row_employees=row_employees,
+                staff=staff,
+                hr_for_uid=lookup_hr_profile,
+                hr_for_associate=lookup_hr_profile_by_associate,
+                skill_profile=lookup_skill_profile,
+                match=match_slot,
+            )
+
+        payload = build(plans_of(wanted))
+        if each:
+            payload["by_plan"] = {
+                f"{p['floor']}:{p['line']}:{p['obm_id']}": build([p]) for p in plans_of(each)
+            }
         payload["date"] = on_date.isoformat()
         if len(_PEOPLE_CACHE) > 40:
             _PEOPLE_CACHE.clear()
