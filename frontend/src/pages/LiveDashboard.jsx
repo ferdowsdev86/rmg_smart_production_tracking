@@ -116,10 +116,14 @@ export default function LiveDashboard() {
   // per layout station: who the bulletin assigns, who works there, and
   // whether each has the skill (HR + skill matrix — slow, so refreshed rarely)
   // — for the layout(s) of the style the station table is showing
+  // — and of every layout on its own (`each`), for the list of the line's
+  // machines: each stands in the layout of the style it is sewing
   const plansKey = plansKeyOf(stationView(D, stationStyle).plans);
+  // (sorted: the order of the layouts follows the style sewn last, the answer does not)
+  const eachKey = plansKeyOf((D?.line_station_plans || []).filter((p) => p.stations?.length)).split(",").sort().join(",");
   const peopleQ = useQuery({
-    queryKey: ["dash-people", date, plansKey, punchKey],
-    queryFn: () => api.get("/automation/floor_overview_people/", { params: { date, plans: plansKey } }).then((r) => ({ ...r.data, plansKey })),
+    queryKey: ["dash-people", date, plansKey, eachKey, punchKey],
+    queryFn: () => api.get("/automation/floor_overview_people/", { params: { date, plans: plansKey, each: eachKey } }).then((r) => ({ ...r.data, plansKey })),
     enabled: !!token && !!D,
     refetchInterval: 120_000,
     staleTime: 60_000,
