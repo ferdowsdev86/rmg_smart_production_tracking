@@ -531,67 +531,62 @@ export default function OperationBulletin({ obmId, copyFrom, onSaved, onBack }) 
               </span>
             </p>
           ) : null}
-          {/* what the bulletin is for */}
-          <div className="grid grid-cols-2 gap-x-4 gap-y-3 rounded-xl border border-slate-200 bg-slate-50/70 px-4 py-3 lg:grid-cols-[1fr_1.4fr_2.8fr_1.3fr]">
-            <Info label="Unit" value={master.unit_name} />
+          {/* the master figures, kept slim so the operations below have the screen */}
+          <div className="rounded-xl border border-slate-200 bg-white">
             {isNew ? (
-              <Pick label="Buyer">
-                <select
-                  value={master.buyer_id}
-                  onChange={(e) => apply({ ...master, buyer_id: e.target.value, style_id: "", style_name: "" }, parts)}
-                  className={pickCls}
-                >
-                  <option value="">Select Buyer Name</option>
-                  {(attrs.buyers || []).map((b) => <option key={b.b_id} value={b.b_id}>{b.b_name}</option>)}
-                </select>
-              </Pick>
+              <div className="grid grid-cols-2 gap-x-3 gap-y-2 border-b border-slate-100 bg-slate-50/70 px-3 py-2 lg:grid-cols-[1fr_1.4fr_2.8fr_1.3fr]">
+                <Info label="Unit" value={master.unit_name} stacked />
+                <Pick label="Buyer">
+                  <select
+                    value={master.buyer_id}
+                    onChange={(e) => apply({ ...master, buyer_id: e.target.value, style_id: "", style_name: "" }, parts)}
+                    className={pickCls}
+                  >
+                    <option value="">Select Buyer Name</option>
+                    {(attrs.buyers || []).map((b) => <option key={b.b_id} value={b.b_id}>{b.b_name}</option>)}
+                  </select>
+                </Pick>
+                <Pick label="Style" className="col-span-2 lg:col-span-1">
+                  <StylePicker buyerId={master.buyer_id} value={master.style_name} onPick={pickStyle} />
+                </Pick>
+                <Pick label="Line No" className="col-span-2 lg:col-span-1">
+                  <select value={master.line_id} onChange={(e) => apply({ ...master, line_id: e.target.value }, parts)} className={pickCls}>
+                    <option value="">Select Line Name</option>
+                    {(attrs.lines || []).map((l) => <option key={l.line_id} value={l.line_id}>{l.line_name}</option>)}
+                  </select>
+                </Pick>
+              </div>
             ) : (
-              <Info label="Buyer" value={master.buyer_name} />
+              <div className="flex flex-wrap items-baseline gap-x-5 gap-y-1 border-b border-slate-100 bg-slate-50/70 px-3 py-1.5">
+                <Info label="Unit" value={master.unit_name} />
+                <Info label="Buyer" value={master.buyer_name} />
+                <Info label="Style" value={master.style_name} />
+                <Info label="Line" value={master.line_name} />
+              </div>
             )}
-            {isNew ? (
-              <Pick label="Style" className="col-span-2 lg:col-span-1">
-                <StylePicker buyerId={master.buyer_id} value={master.style_name} onPick={pickStyle} />
-              </Pick>
-            ) : (
-              <Info label="Style" value={master.style_name} className="col-span-2 lg:col-span-1" />
-            )}
-            {isNew ? (
-              <Pick label="Line No" className="col-span-2 lg:col-span-1">
-                <select value={master.line_id} onChange={(e) => apply({ ...master, line_id: e.target.value }, parts)} className={pickCls}>
-                  <option value="">Select Line Name</option>
-                  {(attrs.lines || []).map((l) => <option key={l.line_id} value={l.line_id}>{l.line_name}</option>)}
-                </select>
-              </Pick>
-            ) : (
-              <Info label="Line No" value={master.line_name} className="col-span-2 lg:col-span-1" />
-            )}
-          </div>
 
-          {/* master figures: what is entered, and what follows from the operations */}
-          <div className="grid gap-3 lg:grid-cols-[minmax(0,5fr)_minmax(0,7fr)]">
-            <Panel title="Plan" hint={readOnly ? "As entered" : "You enter these"} tone="teal">
-              <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-2 xl:grid-cols-3">
+            <div className="flex flex-wrap items-end gap-x-4 gap-y-2 px-3 py-2">
+              {/* typed in */}
+              <div className="flex flex-wrap items-end gap-2">
                 <Cell label="Order Qty" value={master.order_qty} onChange={setField("order_qty")} disabled={readOnly} />
-                <Cell label="Working Hr" title="Planed Working Hr" value={master.planed_working_hour} onChange={setField("planed_working_hour", true)} disabled={readOnly} />
-                <Cell label="Efficiency %" value={master.efficiency} onChange={setField("efficiency", true)} disabled={readOnly} />
-                <Cell label="Total Manpower" value={master.total_manpower} onChange={setField("total_manpower", true)} disabled={readOnly} />
+                <Cell label="Work Hr" title="Planed Working Hr" value={master.planed_working_hour} onChange={setField("planed_working_hour", true)} disabled={readOnly} />
+                <Cell label="Eff. %" title="Efficiency %" value={master.efficiency} onChange={setField("efficiency", true)} disabled={readOnly} />
+                <Cell label="Manpower" title="Total Manpower" value={master.total_manpower} onChange={setField("total_manpower", true)} disabled={readOnly} />
                 <Cell label="Plan Target" value={master.planed_target} onChange={setField("planed_target")} disabled={readOnly} />
               </div>
-            </Panel>
-
-            <Panel title="Calculated" hint="Follows from the operations" tone="slate">
-              <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+              {/* follows from the operations */}
+              <div className="flex min-w-0 flex-1 flex-wrap items-stretch gap-1.5 border-slate-200 lg:border-l lg:pl-4">
                 <Stat label="Operators" title="No Of Operator (Planed)" value={master.no_of_operator} />
                 <Stat label="Helpers" title="No Of Helper (Planed)" value={master.no_of_helper} />
-                <Stat label="Pitch Time" value={master.pitch_time} />
-                <Stat label="Machine SMV" value={master.machine_smv} />
+                <Stat label="Pitch" title="Pitch Time" value={master.pitch_time} />
+                <Stat label="M/C SMV" title="Machine SMV" value={master.machine_smv} />
                 <Stat label="Manual SMV" value={master.manual_smv} />
                 <Stat label="Total SMV" value={master.total_smv} strong />
-                <Stat label={`Target 100% · ${hrs} hrs`} title={`Target 100% Efficiency (${hrs} Hrs)`} value={master.target_hndrd_eff_ten_hrs} />
-                <Stat label={`Target ${eff}% · ${hrs} hrs`} title={`Target ${eff}% Efficiency (${hrs} Hrs)`} value={master.target_given_eff_ten_hrs} />
-                <Stat label={`Target ${eff}% · 1 hr`} title={`Target ${eff}% Efficiency (01 Hrs)`} value={master.target_given_eff_one_hrs} strong />
+                <Stat label={`100% · ${hrs}h`} title={`Target 100% Efficiency (${hrs} Hrs)`} value={master.target_hndrd_eff_ten_hrs} />
+                <Stat label={`${eff}% · ${hrs}h`} title={`Target ${eff}% Efficiency (${hrs} Hrs)`} value={master.target_given_eff_ten_hrs} />
+                <Stat label={`${eff}% · 1h`} title={`Target ${eff}% Efficiency (01 Hrs)`} value={master.target_given_eff_one_hrs} strong />
               </div>
-            </Panel>
+            </div>
           </div>
 
           <div className={fullscreen ? "fixed inset-0 z-50 flex flex-col gap-2 bg-white p-3" : "space-y-2"}>
@@ -633,7 +628,7 @@ export default function OperationBulletin({ obmId, copyFrom, onSaved, onBack }) 
             {/* operations table */}
             <div
               ref={tableRef}
-              className={`overflow-auto rounded-xl border border-slate-200 ${fullscreen ? "min-h-0 flex-1" : "max-h-[500px]"}`}
+              className={`overflow-auto rounded-xl border border-slate-200 ${fullscreen ? "min-h-0 flex-1" : "max-h-[max(420px,calc(100vh-300px))]"}`}
             >
               <table className="w-full border-separate border-spacing-0 text-[13px]">
                 <thead className="sticky top-0 z-20">
@@ -1061,22 +1056,28 @@ function FilterSelect({ value, options, onChange }) {
   );
 }
 
-const fieldLabel = "text-[11px] font-semibold uppercase tracking-wide text-slate-500";
+const fieldLabel = "text-[10px] font-semibold uppercase tracking-wide text-slate-500";
 
 /** A fact of the bulletin that is not edited here (unit, buyer, style, line). */
-function Info({ label, value, className = "" }) {
-  return (
-    <div className={`min-w-0 ${className}`}>
-      <div className={fieldLabel}>{label}</div>
-      <div className="mt-0.5 truncate text-sm font-semibold text-slate-900" title={value || ""}>
-        {value || "—"}
+function Info({ label, value, stacked }) {
+  if (stacked) {
+    return (
+      <div className="flex min-w-0 flex-col gap-1">
+        <span className={fieldLabel}>{label}</span>
+        <span className="flex h-8 items-center truncate text-sm font-semibold text-slate-900">{value || "—"}</span>
       </div>
-    </div>
+    );
+  }
+  return (
+    <span className="min-w-0 text-sm" title={value || ""}>
+      <span className={`mr-1.5 ${fieldLabel}`}>{label}</span>
+      <span className="font-semibold text-slate-900">{value || "—"}</span>
+    </span>
   );
 }
 
 const pickCls =
-  "h-9 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-teal-500 focus:outline-none focus:ring-2 focus:ring-teal-100";
+  "h-8 w-full rounded-lg border border-slate-300 bg-white px-2.5 text-sm text-slate-900 focus:border-teal-500 focus:outline-none focus:ring-2 focus:ring-teal-100";
 
 function Pick({ label, className = "", children }) {
   return (
@@ -1087,32 +1088,16 @@ function Pick({ label, className = "", children }) {
   );
 }
 
-/** A titled group of master figures. */
-function Panel({ title, hint, tone, children }) {
-  return (
-    <section className="rounded-xl border border-slate-200 bg-white">
-      <header className="flex items-center justify-between gap-2 border-b border-slate-100 px-4 py-2">
-        <h3 className="flex items-center gap-2 text-sm font-bold text-slate-800">
-          <span className={`h-2 w-2 rounded-full ${tone === "teal" ? "bg-teal-500" : "bg-slate-400"}`} />
-          {title}
-        </h3>
-        <span className="text-[11px] text-slate-400">{hint}</span>
-      </header>
-      <div className="p-3">{children}</div>
-    </section>
-  );
-}
-
 /** A figure that follows from the operations — shown, never typed. */
 function Stat({ label, title, value, strong }) {
   const text = show(value);
   return (
     <div
-      className={`min-w-0 rounded-lg border px-3 py-2 ${strong ? "border-teal-200 bg-teal-50" : "border-slate-200 bg-slate-50"}`}
+      className={`min-w-[76px] flex-1 rounded-lg border px-2 py-1 ${strong ? "border-teal-200 bg-teal-50" : "border-slate-200 bg-slate-50"}`}
       title={title || label}
     >
-      <div className="truncate text-[11px] font-medium text-slate-500">{label}</div>
-      <div className={`mt-0.5 truncate text-lg font-bold leading-6 tabular-nums ${strong ? "text-teal-800" : "text-slate-800"}`}>
+      <div className="truncate text-[10px] font-medium leading-4 text-slate-500">{label}</div>
+      <div className={`truncate text-sm font-bold leading-5 tabular-nums ${strong ? "text-teal-800" : "text-slate-800"}`}>
         {text === "" ? "—" : text}
       </div>
     </div>
@@ -1167,7 +1152,7 @@ function StylePicker({ buyerId, value, onPick }) {
 /** A master figure that is typed in. */
 function Cell({ label, title, value, onChange, readOnly, disabled }) {
   return (
-    <label className="flex min-w-0 flex-col gap-1" title={title || label}>
+    <label className="flex w-[84px] flex-col gap-0.5" title={title || label}>
       <span className={`truncate ${fieldLabel}`}>{label}</span>
       <input
         type="text"
@@ -1176,7 +1161,7 @@ function Cell({ label, title, value, onChange, readOnly, disabled }) {
         onChange={onChange}
         readOnly={readOnly}
         disabled={disabled}
-        className={`h-10 w-full rounded-lg border px-3 text-center text-base font-semibold tabular-nums focus:border-teal-500 focus:outline-none focus:ring-2 focus:ring-teal-100 ${readOnly || disabled ? "border-slate-200 bg-slate-100 text-slate-600" : "border-slate-300 bg-white text-slate-900 hover:border-teal-400"}`}
+        className={`h-8 w-full rounded-lg border px-2 text-center text-sm font-semibold tabular-nums focus:border-teal-500 focus:outline-none focus:ring-2 focus:ring-teal-100 ${readOnly || disabled ? "border-slate-200 bg-slate-100 text-slate-600" : "border-slate-300 bg-white text-slate-900 hover:border-teal-400"}`}
       />
     </label>
   );
