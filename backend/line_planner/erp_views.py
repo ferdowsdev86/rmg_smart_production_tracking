@@ -597,6 +597,40 @@ def erp_bulletin_employees_view(request):
     )
 
 
+@api_view(["POST"])
+def erp_bulletin_skilled_employees_view(request):
+    """POST /api/line-planner/erp/bulletin-skilled-employees/ — the best-skilled
+    employee of the bulletin's line for each row that has none, by the skill
+    matrix. Body: ``{line_id, rows: [{key, operation_id, layout_id,
+    employee_id}]}``. Nothing is stored: the screen sets the employees and the
+    user saves (or changes them first)."""
+    from line_planner import skill_pick
+
+    try:
+        unit_id = erp_bulletin._active_unit()
+    except erp_bulletin.BulletinError as e:
+        return Response({"detail": str(e)}, status=e.status)
+    line_id = _i(request.data.get("line_id"))
+    if not line_id:
+        return Response({"detail": "Select the line first."}, status=400)
+    rows = [
+        {"key": r.get("key"), "operation_id": _i(r.get("operation_id")),
+         "layout_id": r.get("layout_id"), "employee_id": r.get("employee_id")}
+        for r in (request.data.get("rows") or [])[:500] if isinstance(r, dict)
+    ]
+    skills, names = erp_bulletin.line_skills(unit_id, line_id, [r["operation_id"] for r in rows])
+    out = skill_pick.pick(rows, skills)
+    for p in out["picks"]:
+        p["employee_name"] = names.get(p["employee_id"]) or ""
+    missing = sorted({p["employee_id"] for p in out["picks"] if not p["employee_name"]})
+    if missing:
+        found = erp_bulletin._employee_names(missing)
+        for p in out["picks"]:
+            p["employee_name"] = p["employee_name"] or found.get(p["employee_id"]) or ""
+    out["graded"] = len({s["employee_id"] for v in skills.values() for s in v})
+    return Response(out)
+
+
 @api_view(["GET"])
 def erp_bulletin_shipment_view(request, obm_id: int):
     """GET /api/line-planner/erp/bulletin/<obm_id>/shipment/ — first sewing

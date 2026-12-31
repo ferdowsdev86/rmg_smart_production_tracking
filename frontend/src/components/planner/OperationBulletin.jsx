@@ -19,6 +19,7 @@ import {
   Save,
   Search,
   Trash2,
+  UserCheck,
   X,
 } from "lucide-react";
 
@@ -271,6 +272,50 @@ export default function OperationBulletin({ obmId, copyFrom, onSaved, onBack }) 
       if (err?.response?.status === 403) return; // api.js already explained it
       toast.error(err?.response?.data?.detail || (isNew ? "Save failed" : "Update failed"));
     },
+  });
+
+  /** "Employee ID" heading: set the best-skilled person of the line on each
+   *  row that has none (skill matrix; equal skill is settled by chance). The
+   *  rows stay editable, and nothing is stored until Save / Update. */
+  const skillMutation = useMutation({
+    mutationFn: () =>
+      api
+        .post("/line-planner/erp/bulletin-skilled-employees/", {
+          line_id: master.line_id,
+          rows: parts.flatMap((p) =>
+            p.operations.map((o) => ({
+              key: o._key,
+              operation_id: o.operation_id,
+              layout_id: o.layout_id,
+              employee_id: o.employee_id,
+            }))
+          ),
+        })
+        .then((r) => r.data),
+    onSuccess: (data) => {
+      const picked = new Map((data.picks || []).map((p) => [p.key, p]));
+      if (picked.size) {
+        apply(
+          master,
+          parts.map((p) => ({
+            ...p,
+            operations: p.operations.map((o) => {
+              const hit = picked.get(o._key);
+              return hit ? { ...o, employee_id: hit.employee_id, employee_name: hit.employee_name || "" } : o;
+            }),
+          }))
+        );
+      }
+      const notes = [
+        `${picked.size} set by skill`,
+        data.kept ? `${data.kept} kept` : "",
+        data.unskilled ? `${data.unskilled} without a skilled employee` : "",
+      ].filter(Boolean);
+      if (picked.size) toast.success(notes.join(" · "), { duration: 6000 });
+      else if (!data.graded) toast("No employee of this line is graded for these operations in the skill matrix.", { icon: "ℹ️", duration: 6000 });
+      else toast(notes.slice(1).join(" · ") || "Every row already has an employee.", { icon: "ℹ️", duration: 6000 });
+    },
+    onError: (err) => toast.error(err?.response?.data?.detail || "Could not read the skill matrix"),
   });
 
   // ---------------------------------------------------------- state helpers
@@ -635,7 +680,20 @@ export default function OperationBulletin({ obmId, copyFrom, onSaved, onBack }) 
                 <thead className="sticky top-0 z-20">
                   <tr className="bg-teal-600 text-center text-white">
                     {COLUMNS.map((c) => (
-                      <th key={c} className={`whitespace-nowrap px-2 py-2 font-semibold ${c === "Operation" ? "text-left" : ""}`}>{c}</th>
+                      <th key={c} className={`whitespace-nowrap px-2 py-2 font-semibold ${c === "Operation" ? "text-left" : ""}`}>
+                        {c === "Employee ID" && !readOnly ? (
+                          <button
+                            type="button"
+                            disabled={skillMutation.isPending || !allOps.length}
+                            onClick={() => (master.line_id ? skillMutation.mutate() : toast.error("Select the line first."))}
+                            title="Set the best-skilled employee of this line on every row that has none (skill matrix). You can still change any row."
+                            className="inline-flex items-center gap-1 rounded-md border border-white/60 px-2 py-0.5 font-semibold hover:bg-white/15 disabled:opacity-60"
+                          >
+                            <UserCheck className="h-3.5 w-3.5" />
+                            {skillMutation.isPending ? "Checking skill…" : c}
+                          </button>
+                        ) : c}
+                      </th>
                     ))}
                     <th className="sticky right-0 bg-teal-600 px-2 py-2 font-semibold">Actions</th>
                   </tr>
