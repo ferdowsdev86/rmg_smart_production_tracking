@@ -318,7 +318,7 @@ def _with_latest_machines(result: dict) -> dict:
 
 @api_view(["POST"])
 def erp_save_layout_view(request):
-    """POST /api/line-planner/erp/save-layout/  Body: {result, date}.
+    """POST /api/line-planner/erp/save-layout/  Body: {result}.
 
     Upserts the master layout (mastar_line_layout), writes the date-wise
     snapshot (child_line_layout) and the IoT device of every station
@@ -339,13 +339,10 @@ def erp_save_layout_view(request):
     obm_id = layout_store._summary_cols(result).get("obm_id")
     if obm_id and not erp_data.get_style(obm_id):
         return Response({"detail": "OB master not found."}, status=404)
-    date_str = (d.get("date") or "").strip()
-    try:
-        layout_date = (
-            datetime.strptime(date_str, "%Y-%m-%d").date() if date_str else timezone.localdate()
-        )
-    except ValueError:
-        layout_date = timezone.localdate()
+    # a save is written under the server's day. A ``date`` in the body is not
+    # used: a screen left open overnight (or one showing another punch date)
+    # would write the save into the wrong day's snapshot.
+    layout_date = timezone.localdate()
 
     user = getattr(request.user, "username", None) or None
     # the layout follows its bulletin: the stored one first, then what the
@@ -384,7 +381,7 @@ def erp_save_layout_view(request):
 @api_view(["POST"])
 def erp_station_device_view(request):
     """POST /api/line-planner/erp/station-device/
-    Body: {obm_id, line_no, floor, slot_no, device, date, station_no?}.
+    Body: {obm_id, line_no, floor, slot_no, device, station_no?}.
 
     One station of a saved layout gets its IoT device — ``device``:
     {machine_no, machine_id, machine_actual_type, type_match, transfer} — or
@@ -405,11 +402,8 @@ def erp_station_device_view(request):
     device = d.get("device")
     if device is not None and not (isinstance(device, dict) and str(device.get("machine_no") or "").strip()):
         return Response({"detail": "device needs a machine_no (or null to remove it)."}, status=400)
-    date_str = (d.get("date") or "").strip()
-    try:
-        layout_date = datetime.strptime(date_str, "%Y-%m-%d").date() if date_str else timezone.localdate()
-    except ValueError:
-        layout_date = timezone.localdate()
+    # written under the server's day, whatever day the screen has (see save-layout)
+    layout_date = timezone.localdate()
     user = getattr(request.user, "username", None) or None
     line_no, floor = _i(d.get("line_no"), 0), _i(d.get("floor"), 0)
     # the layout follows its bulletin before a station of it is changed
@@ -434,10 +428,13 @@ def erp_station_device_view(request):
 
 @api_view(["GET"])
 def erp_load_layout_view(request):
-    """GET /api/line-planner/erp/saved-layout/?obm_id=&line_no=&floor=&date=
+    """GET /api/line-planner/erp/saved-layout/?obm_id=&line_no=&floor=
 
-    Returns the saved layout (date snapshot if present, else master), or
-    {saved: false} when nothing is stored for this style+line.
+    Returns the layout as it is saved now, with the IoT device of every
+    station, or {saved: false} when nothing is stored for this style+line.
+    The page works on the current layout only, so a ``date`` (sent by a
+    screen that was opened before this was so) is not used: it gave such a
+    screen an earlier day's snapshot, without the devices saved since.
 
     A layout arranged by the bulletin is first brought up to it — a station
     per Layout ID as the bulletin has them now, each device with its process;
@@ -449,7 +446,6 @@ def erp_load_layout_view(request):
         return Response({"detail": "obm_id is required."}, status=400)
     line_no = _i(p.get("line_no"), 0)
     floor = _i(p.get("floor"), 0)
-    date_str = (p.get("date") or "").strip() or None
     # unit-wise separation: only layouts of the active unit's styles
     if not erp_data.get_style(obm_id):
         return Response({"saved": False})
@@ -457,7 +453,7 @@ def erp_load_layout_view(request):
         obm_id, line_no, floor,
         user=getattr(request.user, "username", None) or None, refresh=_with_latest_machines,
     )
-    found = layout_store.get_layout(obm_id, line_no, floor, date_str)
+    found = layout_store.get_layout(obm_id, line_no, floor)
     if not found:
         return Response({"saved": False})
     return Response({

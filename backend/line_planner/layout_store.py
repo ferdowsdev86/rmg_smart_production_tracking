@@ -665,8 +665,8 @@ def stands_now(snapshot_date, snapshot_saved, newest_date, master_saved) -> bool
 
 def get_layout(obm_id: int, line_no: int, floor: int, layout_date: str | None = None) -> dict | None:
     """Return the saved layout as it stood on ``layout_date``, or as it
-    stands now when no date is given. ``None`` when nothing is saved for
-    this style+line.
+    stands now when no date is given, or today's (or a later day's).
+    ``None`` when nothing is saved for this style+line.
 
     The layout as it stands now is the master with the devices of
     ``line_layout_iot_device`` — whatever day the last save was written
@@ -681,7 +681,9 @@ def get_layout(obm_id: int, line_no: int, floor: int, layout_date: str | None = 
         return None
     master = master[0]
     child = None
-    if layout_date:
+    # today (or a day ahead) is never history: whatever days the snapshots
+    # carry, the layout of today is the one that is saved now
+    if layout_date and str(layout_date) < timezone.localdate().isoformat():
         child = _rows(
             f"SELECT * FROM {CHILD_TABLE} WHERE obm_id=%s AND line_no=%s AND floor=%s "
             f"AND layout_date=%s LIMIT 1",
@@ -714,8 +716,8 @@ def list_saved_dates(obm_id: int, line_no: int, floor: int) -> list[str]:
 def layouts_for_lines(line_keys, on_date) -> list[dict]:
     """Every saved layout of these ``(floor, line_no)`` keys as it stood on
     ``on_date``: the layout as it stands now (the master with its devices)
-    when no later day has a snapshot, else the newest date-wise snapshot up
-    to that day. Each row: obm_id, line_no, floor, style_no, updated_at, result.
+    for today, and for an earlier day that no later day has a snapshot of;
+    else the newest date-wise snapshot up to that day. Each row: obm_id, line_no, floor, style_no, updated_at, result.
     Read-only — returns ``[]`` when the tables do not exist yet."""
     keys = {(int(f), int(ln)) for f, ln in line_keys}
     if not keys:
@@ -745,9 +747,11 @@ def layouts_for_lines(line_keys, on_date) -> list[dict]:
         devices = devices_of(m["id"] for m in masters)
     except Exception:
         devices = {}  # the device table does not exist yet
+    # today (or a day ahead) is never history, whatever days the snapshots carry
+    is_history = str(on_date) < timezone.localdate().isoformat()
     out = []
     for m in masters:
-        src = snapshot.get(int(m["id"])) or m
+        src = (snapshot.get(int(m["id"])) if is_history else None) or m
         # the layout as it stands now is the master with the devices of the
         # device table; only an earlier day's snapshot is read as it was saved
         if src is not m and stands_now(src.get("layout_date"), src.get("updated_at"), src.get("newest"), m.get("updated_at")):

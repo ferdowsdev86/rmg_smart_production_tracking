@@ -12,7 +12,7 @@ own save and read functions are exercised, not copies of them.
 
 import re
 from contextlib import nullcontext
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
@@ -22,7 +22,8 @@ from line_planner import layout_store
 LINE, FLOOR = 327, 67
 STYLE_A, STYLE_B = 27, 31          # two OB masters (styles) of the same line
 DEVICE = "310013"                  # the machine that is scanned in both
-YESTERDAY, TODAY = "2026-12-30", "2026-12-31"
+YESTERDAY, TODAY = "2026-12-30", "2026-12-31"   # TODAY is the server's day
+EARLIER, AHEAD = "2026-12-29", "2027-01-05"
 
 
 # ------------------------------------------------------------- stand-in DB
@@ -140,7 +141,8 @@ def db(monkeypatch):
     clock = iter(datetime(2026, 12, 31, 8, 0) + timedelta(minutes=n) for n in range(10_000))
     monkeypatch.setattr(layout_store, "connections", {layout_store._CONN: fake})
     monkeypatch.setattr(layout_store, "transaction", SimpleNamespace(atomic=lambda using=None: nullcontext()))
-    monkeypatch.setattr(layout_store, "timezone", SimpleNamespace(now=lambda: next(clock)))
+    monkeypatch.setattr(layout_store, "timezone", SimpleNamespace(
+        now=lambda: next(clock), localdate=lambda: date.fromisoformat(TODAY)))
     monkeypatch.setattr(layout_store, "_tables_ready", True)
     return fake
 
@@ -256,6 +258,38 @@ def test_a_device_saved_from_a_screen_with_yesterdays_date_is_shown_in_both_styl
         assert {obm_id: _shown(obm_id, day) for obm_id in expected} == expected
     assert _on_dashboards(TODAY) == expected        # Floor Dashboard, Line Flow
     assert _stored(db, DEVICE) == [(STYLE_A, 1), (STYLE_B, 2)]
+
+
+def test_a_snapshot_dated_ahead_does_not_hide_what_is_saved_now(db):
+    """A save once written under a day ahead (a punch date set forward) made
+    today's snapshot look like history: the device was saved, and missing
+    from every read of today."""
+    for obm_id, style_no in ((STYLE_A, "STYLE-A"), (STYLE_B, "STYLE-B")):
+        layout_store.save_layout(_layout(obm_id, style_no), layout_date=TODAY)
+    _scan(STYLE_A, 1, DEVICE, day=AHEAD)
+    _scan(STYLE_B, 2, DEVICE, day=AHEAD)
+
+    expected = {
+        STYLE_A: {1: DEVICE, 2: None, 3: None},
+        STYLE_B: {1: None, 2: DEVICE, 3: None},
+    }
+    for day in (TODAY, None, AHEAD):
+        assert {obm_id: _shown(obm_id, day) for obm_id in expected} == expected
+    assert _on_dashboards(TODAY) == expected
+    assert _stored(db, DEVICE) == [(STYLE_A, 1), (STYLE_B, 2)]
+
+
+def test_today_is_the_saved_layout_even_with_older_and_newer_snapshots(db):
+    layout_store.save_layout(_layout(STYLE_A, "STYLE-A", {3: "310048"}), layout_date=EARLIER)
+    _scan(STYLE_A, 2, "310099", day=YESTERDAY)
+    _scan(STYLE_A, 1, DEVICE, day=AHEAD)
+
+    assert _shown(STYLE_A, TODAY) == {1: DEVICE, 2: "310099", 3: "310048"}
+    assert _on_dashboards(TODAY)[STYLE_A] == {1: DEVICE, 2: "310099", 3: "310048"}
+    # the days before today are history, each as it was saved
+    assert _shown(STYLE_A, YESTERDAY) == {1: None, 2: "310099", 3: "310048"}
+    assert _shown(STYLE_A, EARLIER) == {1: None, 2: None, 3: "310048"}
+    assert _on_dashboards(EARLIER)[STYLE_A] == {1: None, 2: None, 3: "310048"}
 
 
 def test_an_earlier_day_is_still_read_as_it_was_saved(db):
