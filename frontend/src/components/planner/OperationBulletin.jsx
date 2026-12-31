@@ -274,9 +274,10 @@ export default function OperationBulletin({ obmId, copyFrom, onSaved, onBack }) 
     },
   });
 
-  /** "Employee ID" heading: set the best-skilled person of the line on each
-   *  row that has none (skill matrix; equal skill is settled by chance). The
-   *  rows stay editable, and nothing is stored until Save / Update. */
+  /** "Employee ID" heading: set a person of the line on each row that has
+   *  none — the best-skilled by the skill matrix first, then the rest of the
+   *  line by priority (equal fits are settled by chance). The rows stay
+   *  editable, and nothing is stored until Save / Update. */
   const skillMutation = useMutation({
     mutationFn: () =>
       api
@@ -286,6 +287,8 @@ export default function OperationBulletin({ obmId, copyFrom, onSaved, onBack }) 
             p.operations.map((o) => ({
               key: o._key,
               operation_id: o.operation_id,
+              operation_name: o.operation_name,
+              machine_name: o.machine_name,
               layout_id: o.layout_id,
               employee_id: o.employee_id,
             }))
@@ -306,14 +309,18 @@ export default function OperationBulletin({ obmId, copyFrom, onSaved, onBack }) 
           }))
         );
       }
+      const by = data.by_basis || {};
       const notes = [
-        `${picked.size} set by skill`,
+        by.exact ? `${by.exact} by their skill` : "",
+        by.similar ? `${by.similar} by a similar skill` : "",
+        by.machine ? `${by.machine} by machine` : "",
+        by.list ? `${by.list} from the line's list` : "",
         data.kept ? `${data.kept} kept` : "",
-        data.unskilled ? `${data.unskilled} without a skilled employee` : "",
+        data.unfilled ? `${data.unfilled} left empty — the line has ${data.line_people} active employees` : "",
       ].filter(Boolean);
-      if (picked.size) toast.success(notes.join(" · "), { duration: 6000 });
-      else if (!data.graded) toast("No employee of this line is graded for these operations in the skill matrix.", { icon: "ℹ️", duration: 6000 });
-      else toast(notes.slice(1).join(" · ") || "Every row already has an employee.", { icon: "ℹ️", duration: 6000 });
+      if (picked.size) toast.success(`${picked.size} set · ${notes.join(" · ")}`, { duration: 9000 });
+      else if (!data.line_people) toast.error("No active employee is on this line in HR.", { duration: 7000 });
+      else toast(notes.join(" · ") || "Every row already has an employee.", { icon: "ℹ️", duration: 7000 });
     },
     onError: (err) => toast.error(err?.response?.data?.detail || "Could not read the skill matrix"),
   });
@@ -686,7 +693,7 @@ export default function OperationBulletin({ obmId, copyFrom, onSaved, onBack }) 
                             type="button"
                             disabled={skillMutation.isPending || !allOps.length}
                             onClick={() => (master.line_id ? skillMutation.mutate() : toast.error("Select the line first."))}
-                            title="Set the best-skilled employee of this line on every row that has none (skill matrix). You can still change any row."
+                            title="Set an employee of this line on every row that has none: the best-skilled by the skill matrix first, then the rest of the line. You can still change any row."
                             className="inline-flex items-center gap-1 rounded-md border border-white/60 px-2 py-0.5 font-semibold hover:bg-white/15 disabled:opacity-60"
                           >
                             <UserCheck className="h-3.5 w-3.5" />

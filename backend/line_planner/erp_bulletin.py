@@ -147,62 +147,74 @@ def employee_search(unit_id: int, text: str, line_id=None) -> list[dict]:
     )
 
 
-def line_skills(unit_id: int, line_id, operation_ids) -> tuple[dict, dict]:
-    """The skill-matrix grades of the line's own active employees for these
-    operations: ``(operation id → [{employee_id, efficiency, earn_point}],
-    employee id → name)``. A person graded more than once counts by their
-    newest skill-matrix sheet."""
-    ops = sorted({int(o) for o in operation_ids if o})
-    if not ops or not line_id:
-        return {}, {}
-    people = _rows(
+def line_people(unit_id: int, line_id) -> list[dict]:
+    """The line's own active employees, each with what the skill matrix says
+    of them: ``{employee_id, employee_name, average, skills: [{operation_id,
+    operation_name, machine_type, efficiency, earn_point}]}``. A person graded
+    more than once counts by their newest sheet; one the matrix does not grade
+    has no skills."""
+    if not line_id:
+        return []
+    hr = _rows(
         "SELECT associate_id, temp_id, as_name FROM cuttingedgedb.hr_as_basic_info "
         "WHERE as_unit_id = %s AND as_status = 1 AND deleted_at IS NULL "
         "AND associate_id IS NOT NULL AND associate_id <> '' AND as_line_id = %s",
         [unit_id, str(line_id)],
     )
+    people = {
+        str(p["associate_id"]).strip(): {
+            "employee_id": str(p["associate_id"]).strip(),
+            "employee_name": p.get("as_name") or "", "average": 0.0, "skills": [],
+        }
+        for p in hr
+    }
     if not people:
-        return {}, {}
-    by_assoc = {str(p["associate_id"]).strip(): p for p in people}
-    by_temp = {str(p["temp_id"]).strip(): p for p in people if str(p.get("temp_id") or "").strip()}
-    names = {a: p.get("as_name") or "" for a, p in by_assoc.items()}
+        return []
+    by_temp = {str(p["temp_id"]).strip(): str(p["associate_id"]).strip()
+               for p in hr if str(p.get("temp_id") or "").strip()}
 
-    op_marks = ",".join(["%s"] * len(ops))
-    who = ["m.employee_id IN (" + ",".join(["%s"] * len(by_assoc)) + ")"]
-    params: list = [*ops, *by_assoc]
+    who = ["employee_id IN (" + ",".join(["%s"] * len(people)) + ")"]
+    params: list = list(people)
     if by_temp:
-        who.append("m.temp_id IN (" + ",".join(["%s"] * len(by_temp)) + ")")
+        who.append("temp_id IN (" + ",".join(["%s"] * len(by_temp)) + ")")
         params += list(by_temp)
-    grades = _rows(
-        "SELECT m.id AS master_id, m.employee_id, m.temp_id, d.operation_id, "
-        "       d.efficiency_level, d.earn_point "
-        "FROM mbm_ie.skill_matrix_details AS d "
-        "JOIN mbm_ie.skill_matrix_master AS m ON m.id = d.master_id "
-        f"WHERE d.operation_id IN ({op_marks}) AND (" + " OR ".join(who) + ")",
+    sheets = _rows(
+        "SELECT id, employee_id, temp_id, average_efficiency FROM mbm_ie.skill_matrix_master "
+        "WHERE " + " OR ".join(who),
         params,
     )
+    newest: dict[str, dict] = {}
+    for m in sheets:
+        emp = str(m.get("employee_id") or "").strip()
+        emp = emp if emp in people else by_temp.get(str(m.get("temp_id") or "").strip())
+        if emp and (emp not in newest or int(m["id"]) > int(newest[emp]["id"])):
+            newest[emp] = m
+    if not newest:
+        return list(people.values())
 
-    def person(g):
-        hit = by_assoc.get(str(g.get("employee_id") or "").strip()) or by_temp.get(
-            str(g.get("temp_id") or "").strip())
-        return str(hit["associate_id"]).strip() if hit else None
-
-    newest: dict[str, int] = {}
-    for g in grades:
-        emp = person(g)
-        if emp:
-            newest[emp] = max(newest.get(emp, 0), int(g["master_id"]))
-    skills: dict[int, list] = {}
-    for g in grades:
-        emp = person(g)
-        if not emp or int(g["master_id"]) != newest[emp]:
+    owner = {int(m["id"]): emp for emp, m in newest.items()}
+    for emp, m in newest.items():
+        people[emp]["average"] = _num(m.get("average_efficiency"), 0)
+    marks = ",".join(["%s"] * len(owner))
+    for d in _rows(
+        "SELECT d.master_id, d.operation_id, ol.operation_name, "
+        "       ml.machine_short_name AS machine_type, d.efficiency_level, d.earn_point "
+        "FROM mbm_ie.skill_matrix_details AS d "
+        "LEFT JOIN mbm_ie.operation_libraries AS ol ON ol.id = d.operation_id "
+        "LEFT JOIN mbm_ie.machine_library     AS ml ON ml.id = d.machine_id "
+        f"WHERE d.master_id IN ({marks})",
+        sorted(owner),
+    ):
+        if not d.get("operation_id"):
             continue
-        skills.setdefault(int(g["operation_id"]), []).append({
-            "employee_id": emp,
-            "efficiency": _num(g.get("efficiency_level"), 0),
-            "earn_point": _num(g.get("earn_point"), 0),
+        people[owner[int(d["master_id"])]]["skills"].append({
+            "operation_id": int(d["operation_id"]),
+            "operation_name": (d.get("operation_name") or "").strip(),
+            "machine_type": (d.get("machine_type") or "").strip().upper(),
+            "efficiency": _num(d.get("efficiency_level"), 0),
+            "earn_point": _num(d.get("earn_point"), 0),
         })
-    return skills, names
+    return list(people.values())
 
 
 def _employee_names(ids) -> dict:

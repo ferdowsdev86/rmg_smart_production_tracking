@@ -1,16 +1,22 @@
-"""The best-skilled employee is set on each station; equal skill is settled by chance."""
+"""Every station gets a person of the line: the best-skilled first, then the rest by priority."""
 
 import random
 
 from line_planner.skill_pick import pick
 
 
-def _row(key, operation_id, layout_id="", employee_id=None):
-    return {"key": key, "operation_id": operation_id, "layout_id": layout_id, "employee_id": employee_id}
+def _row(key, operation_id, layout_id="", employee_id=None, name="", machine=""):
+    return {"key": key, "operation_id": operation_id, "layout_id": layout_id, "employee_id": employee_id,
+            "operation_name": name, "machine_name": machine}
 
 
-def _skill(employee_id, efficiency, earn_point=0):
-    return {"employee_id": employee_id, "efficiency": efficiency, "earn_point": earn_point}
+def _skill(operation_id, efficiency, earn_point=0, name="", machine=""):
+    return {"operation_id": operation_id, "efficiency": efficiency, "earn_point": earn_point,
+            "operation_name": name, "machine_type": machine}
+
+
+def _person(employee_id, *skills, average=0):
+    return {"employee_id": employee_id, "average": average, "skills": list(skills)}
 
 
 def _by_key(result):
@@ -18,94 +24,135 @@ def _by_key(result):
 
 
 def test_the_best_skilled_person_takes_the_operation():
-    out = pick([_row("a", 10, 1)], {10: [_skill("E1", 60), _skill("E2", 85), _skill("E3", 70)]})
+    people = [_person("E1", _skill(10, 60)), _person("E2", _skill(10, 85)), _person("E3", _skill(10, 70))]
+    out = pick([_row("a", 10, 1)], people)
     assert _by_key(out) == {"a": "E2"}
-    assert out["picks"][0]["efficiency"] == 85
+    assert out["picks"][0]["basis"] == "exact" and out["picks"][0]["efficiency"] == 85
 
 
 def test_one_person_takes_one_station_only():
-    skills = {10: [_skill("E1", 90), _skill("E2", 60)], 20: [_skill("E1", 80), _skill("E3", 50)]}
-    out = pick([_row("a", 10, 1), _row("b", 20, 2)], skills)
+    people = [_person("E1", _skill(10, 90), _skill(20, 80)), _person("E2", _skill(10, 60)), _person("E3", _skill(20, 50))]
+    out = pick([_row("a", 10, 1), _row("b", 20, 2)], people)
     # E1 is best at both; they go where they are strongest, the other station takes the next
     assert _by_key(out) == {"a": "E1", "b": "E3"}
 
 
+def test_every_station_gets_a_person_while_the_line_has_people():
+    # the bulletin's own operations are graded for one person only — as on a real line
+    rows = [_row(f"r{i}", 100 + i, i, name=f"Operation {i}", machine="S/N") for i in range(1, 45)]
+    people = [_person("E1", _skill(101, 80))] + [_person(f"P{i}") for i in range(60)]
+    out = pick(rows, people)
+    assert len(out["picks"]) == 44 and out["unfilled"] == 0
+    assert _by_key(out)["r1"] == "E1"
+    assert len({p["employee_id"] for p in out["picks"]}) == 44
+    assert out["by_basis"] == {"exact": 1, "list": 43}
+
+
+def test_the_order_of_priority_is_exact_then_similar_then_machine_then_the_list():
+    rows = [
+        _row("exact", 10, 1, name="Join back rise by overlock", machine="4TOL"),
+        _row("similar", 20, 2, name="Serge front pocket round", machine="4TOL"),
+        _row("machine", 30, 3, name="Bartack loop", machine="BTK"),
+        _row("list", 40, 4, name="Thread trimming", machine="HELPER"),
+    ]
+    people = [
+        _person("EX", _skill(10, 50)),
+        _person("SI", _skill(77, 90, name="Front pocket serge", machine="S/N")),
+        _person("MC", _skill(88, 90, name="Waist belt", machine="BTK")),
+        _person("LI", _skill(99, 90, name="Collar", machine="KANSAI"), average=70),
+        _person("UN"),
+    ]
+    out = pick(rows, people, random.Random(1))
+    assert _by_key(out) == {"exact": "EX", "similar": "SI", "machine": "MC", "list": "LI"}
+    assert {p["key"]: p["basis"] for p in out["picks"]} == {
+        "exact": "exact", "similar": "similar", "machine": "machine", "list": "list"}
+
+
+def test_a_graded_person_goes_before_one_the_matrix_does_not_grade():
+    people = [_person("UN"), _person("LOW", _skill(99, 10), average=30), _person("HIGH", _skill(98, 10), average=75)]
+    assert _by_key(pick([_row("a", 10, 1)], people)) == {"a": "HIGH"}
+    assert _by_key(pick([_row("a", 10, 1), _row("b", 11, 2), _row("c", 12, 3)], people, random.Random(3))).keys() == {"a", "b", "c"}
+
+
 def test_rows_of_one_layout_id_share_a_person():
-    skills = {10: [_skill("E1", 70)], 20: [_skill("E2", 90)]}
-    out = pick([_row("a", 10, 5), _row("b", 20, 5)], skills)
-    assert _by_key(out) == {"a": "E2", "b": "E2"}
+    people = [_person("E1", _skill(10, 70)), _person("E2", _skill(20, 90))]
+    assert _by_key(pick([_row("a", 10, 5), _row("b", 20, 5)], people)) == {"a": "E2", "b": "E2"}
 
 
 def test_a_row_that_has_an_employee_keeps_them_and_they_are_not_used_again():
-    skills = {10: [_skill("E1", 90), _skill("E2", 40)]}
-    out = pick([_row("a", 10, 1, "E1"), _row("b", 10, 2)], skills)
+    people = [_person("E1", _skill(10, 90)), _person("E2", _skill(10, 40))]
+    out = pick([_row("a", 10, 1, "E1"), _row("b", 10, 2)], people)
     assert _by_key(out) == {"b": "E2"}
     assert out["kept"] == 1
 
 
 def test_a_free_row_of_a_station_with_a_person_takes_that_person():
-    out = pick([_row("a", 10, 3, "E9"), _row("b", 20, 3)], {20: [_skill("E1", 90)]})
+    out = pick([_row("a", 10, 3, "E9"), _row("b", 20, 3)], [_person("E1", _skill(20, 90))])
     assert _by_key(out) == {"b": "E9"}
 
 
-def test_nobody_graded_leaves_the_row_empty():
-    out = pick([_row("a", 10, 1), _row("b", 99, 2)], {10: [_skill("E1", 70)]})
+def test_a_line_out_of_people_leaves_the_rest_empty():
+    out = pick([_row("a", 10, 1), _row("b", 99, 2)], [_person("E1", _skill(10, 70))])
     assert _by_key(out) == {"a": "E1"}
-    assert out["unskilled"] == 1
+    assert out["unfilled"] == 1
 
 
 def test_equal_skill_is_settled_by_chance():
-    skills = {10: [_skill("E1", 80), _skill("E2", 80), _skill("E3", 80)]}
-    seen = {_by_key(pick([_row("a", 10, 1)], skills, random.Random(seed)))["a"] for seed in range(40)}
+    people = [_person("E1", _skill(10, 80)), _person("E2", _skill(10, 80)), _person("E3", _skill(10, 80))]
+    seen = {_by_key(pick([_row("a", 10, 1)], people, random.Random(seed)))["a"] for seed in range(40)}
     assert seen == {"E1", "E2", "E3"}
 
 
 def test_a_higher_earn_point_wins_at_equal_efficiency():
-    skills = {10: [_skill("E1", 80, 3), _skill("E2", 80, 5)]}
+    people = [_person("E1", _skill(10, 80, 3)), _person("E2", _skill(10, 80, 5))]
     for seed in range(10):
-        assert _by_key(pick([_row("a", 10, 1)], skills, random.Random(seed))) == {"a": "E2"}
+        assert _by_key(pick([_row("a", 10, 1)], people, random.Random(seed))) == {"a": "E2"}
 
 
-# ------------------------------------------------- the grades read for a line
+# ------------------------------------------------- the people read for a line
 
-def test_grades_are_read_for_the_lines_people_by_their_newest_sheet(monkeypatch):
+def test_the_lines_people_are_read_with_their_newest_sheet(monkeypatch):
     from line_planner import erp_bulletin
 
-    people = [
+    hr = [
         {"associate_id": "E1", "temp_id": "T1", "as_name": "Rina"},
         {"associate_id": "E2", "temp_id": "", "as_name": "Mitu"},
+        {"associate_id": "E3", "temp_id": None, "as_name": "Shila"},
     ]
-    grades = [
-        # E1 has an older sheet (master 5) and a newer one (master 9)
-        {"master_id": 5, "employee_id": "E1", "temp_id": None, "operation_id": 10, "efficiency_level": "95", "earn_point": 1},
-        {"master_id": 9, "employee_id": "E1", "temp_id": None, "operation_id": 10, "efficiency_level": "70", "earn_point": 2},
-        # graded under the temporary id only
-        {"master_id": 9, "employee_id": "", "temp_id": "T1", "operation_id": 20, "efficiency_level": "60", "earn_point": 0},
-        {"master_id": 7, "employee_id": "E2", "temp_id": None, "operation_id": 10, "efficiency_level": "80", "earn_point": 0},
-        # somebody who is not on the line
-        {"master_id": 8, "employee_id": "E7", "temp_id": None, "operation_id": 10, "efficiency_level": "99", "earn_point": 0},
+    masters = [
+        {"id": 5, "employee_id": "E1", "temp_id": None, "average_efficiency": "95"},
+        {"id": 9, "employee_id": "", "temp_id": "T1", "average_efficiency": "70"},   # E1's newer sheet
+        {"id": 7, "employee_id": "E2", "temp_id": None, "average_efficiency": "80"},
+    ]
+    details = [
+        {"master_id": 9, "operation_id": 10, "operation_name": "Back rise", "machine_type": "4tol",
+         "efficiency_level": "70", "earn_point": 2},
+        {"master_id": 7, "operation_id": 10, "operation_name": "Back rise", "machine_type": "4TOL",
+         "efficiency_level": "80", "earn_point": 0},
     ]
     asked = []
 
     def rows(sql, params):
         asked.append((sql, list(params)))
-        return people if "hr_as_basic_info" in sql else grades
+        if "hr_as_basic_info" in sql:
+            return hr
+        return masters if "skill_matrix_details" not in sql else details
 
     monkeypatch.setattr(erp_bulletin, "_rows", rows)
-    skills, names = erp_bulletin.line_skills(3, 12, [10, 20, 10, None])
+    people = {p["employee_id"]: p for p in erp_bulletin.line_people(3, 12)}
 
-    assert names == {"E1": "Rina", "E2": "Mitu"}
-    assert sorted((s["employee_id"], s["efficiency"]) for s in skills[10]) == [("E1", 70.0), ("E2", 80.0)]
-    assert [(s["employee_id"], s["efficiency"]) for s in skills[20]] == [("E1", 60.0)]
-    # the query has one mark per value it is given
-    sql, params = asked[1]
-    assert sql.count("%s") == len(params)
-    assert pick([_row("a", 10, 1)], skills) ["picks"][0]["employee_id"] == "E2"
+    assert set(people) == {"E1", "E2", "E3"}
+    assert people["E1"]["employee_name"] == "Rina" and people["E1"]["average"] == 70.0
+    assert [(s["operation_id"], s["efficiency"], s["machine_type"]) for s in people["E1"]["skills"]] == [(10, 70.0, "4TOL")]
+    assert people["E3"]["skills"] == []
+    for sql, params in asked:                       # one mark per value given
+        assert sql.count("%s") == len(params)
+    assert sorted(asked[2][1]) == [7, 9]            # only the newest sheets are read
+    assert pick([_row("a", 10, 1)], list(people.values()))["picks"][0]["employee_id"] == "E2"
 
 
-def test_no_line_or_no_operation_reads_nothing(monkeypatch):
+def test_no_line_reads_nothing(monkeypatch):
     from line_planner import erp_bulletin
 
     monkeypatch.setattr(erp_bulletin, "_rows", lambda *a: (_ for _ in ()).throw(AssertionError("no query")))
-    assert erp_bulletin.line_skills(3, None, [10]) == ({}, {})
-    assert erp_bulletin.line_skills(3, 12, []) == ({}, {})
+    assert erp_bulletin.line_people(3, None) == []

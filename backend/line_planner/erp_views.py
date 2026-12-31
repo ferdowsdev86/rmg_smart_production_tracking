@@ -599,11 +599,13 @@ def erp_bulletin_employees_view(request):
 
 @api_view(["POST"])
 def erp_bulletin_skilled_employees_view(request):
-    """POST /api/line-planner/erp/bulletin-skilled-employees/ — the best-skilled
-    employee of the bulletin's line for each row that has none, by the skill
-    matrix. Body: ``{line_id, rows: [{key, operation_id, layout_id,
-    employee_id}]}``. Nothing is stored: the screen sets the employees and the
-    user saves (or changes them first)."""
+    """POST /api/line-planner/erp/bulletin-skilled-employees/ — an employee of
+    the bulletin's line for each row that has none: the best-skilled by the
+    skill matrix first, then the rest of the line by priority
+    (:mod:`line_planner.skill_pick`). Body: ``{line_id, rows: [{key,
+    operation_id, operation_name, machine_name, layout_id, employee_id}]}``.
+    Nothing is stored: the screen sets the employees and the user saves (or
+    changes them first)."""
     from line_planner import skill_pick
 
     try:
@@ -615,19 +617,20 @@ def erp_bulletin_skilled_employees_view(request):
         return Response({"detail": "Select the line first."}, status=400)
     rows = [
         {"key": r.get("key"), "operation_id": _i(r.get("operation_id")),
+         "operation_name": r.get("operation_name"), "machine_name": r.get("machine_name"),
          "layout_id": r.get("layout_id"), "employee_id": r.get("employee_id")}
         for r in (request.data.get("rows") or [])[:500] if isinstance(r, dict)
     ]
-    skills, names = erp_bulletin.line_skills(unit_id, line_id, [r["operation_id"] for r in rows])
-    out = skill_pick.pick(rows, skills)
+    people = erp_bulletin.line_people(unit_id, line_id)
+    out = skill_pick.pick(rows, people)
+    names = {p["employee_id"]: p["employee_name"] for p in people}
+    missing = sorted({p["employee_id"] for p in out["picks"] if p["employee_id"] not in names})
+    if missing:
+        names.update(erp_bulletin._employee_names(missing))
     for p in out["picks"]:
         p["employee_name"] = names.get(p["employee_id"]) or ""
-    missing = sorted({p["employee_id"] for p in out["picks"] if not p["employee_name"]})
-    if missing:
-        found = erp_bulletin._employee_names(missing)
-        for p in out["picks"]:
-            p["employee_name"] = p["employee_name"] or found.get(p["employee_id"]) or ""
-    out["graded"] = len({s["employee_id"] for v in skills.values() for s in v})
+    out["line_people"] = len(people)
+    out["graded"] = sum(1 for p in people if p["skills"])
     return Response(out)
 
 
