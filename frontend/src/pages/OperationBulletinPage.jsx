@@ -58,11 +58,11 @@ const COLUMNS = [
   { key: "buyer_name", title: "Buyer" },
   { key: "style", title: "Style" },
   { key: "line_name", title: "Line" },
-  { key: "total_manpower", title: "Manpower", numeric: true },
+  { key: "total_manpower", title: "Manpower", short: "MP", numeric: true },
   { key: "total_smv", title: "SMV", numeric: true },
-  { key: "pitch_time", title: "Pitch Time", numeric: true },
-  { key: "efficiency", title: "Efficiency", numeric: true },
-  { key: "planed_working_hour", title: "Plan. Working Hr.", numeric: true },
+  { key: "pitch_time", title: "Pitch Time", short: "Pitch", numeric: true },
+  { key: "efficiency", title: "Efficiency", short: "Eff. %", numeric: true },
+  { key: "planed_working_hour", title: "Plan. Working Hr.", short: "Hrs", numeric: true },
 ];
 const PAGE_SIZES = [10, 25, 50, 100, "All"];
 
@@ -139,7 +139,7 @@ function BulletinList({ onNew, onEdit, onCopy, onView }) {
         ) : null}
       </header>
 
-      <div className="rounded-2xl border border-slate-200 bg-white shadow-card">
+      <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-card">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 px-4 py-3">
           <label className="flex items-center gap-2 text-sm text-slate-600">
             Show
@@ -149,14 +149,17 @@ function BulletinList({ onNew, onEdit, onCopy, onView }) {
                 setPageSize(e.target.value === "All" ? "All" : Number(e.target.value));
                 setPage(1);
               }}
-              className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-sm"
+              className="h-9 rounded-lg border border-slate-200 bg-white px-2 text-sm focus:border-teal-400 focus:outline-none"
             >
               {PAGE_SIZES.map((n) => <option key={n} value={n}>{n}</option>)}
             </select>
             entries
+            <span className="ml-1 rounded-full bg-teal-50 px-2 py-0.5 text-xs font-semibold text-teal-700">
+              {rows.length === all.length ? `${all.length} bulletins` : `${rows.length} of ${all.length}`}
+            </span>
           </label>
           <div className="relative">
-            <Search className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
             <input
               type="text"
               value={search}
@@ -164,8 +167,8 @@ function BulletinList({ onNew, onEdit, onCopy, onView }) {
                 setSearch(e.target.value);
                 setPage(1);
               }}
-              placeholder="Search…"
-              className="w-64 rounded-lg border border-slate-200 py-1.5 pl-8 pr-3 text-sm focus:border-teal-400 focus:outline-none"
+              placeholder="Search style, buyer, line…"
+              className="h-9 w-72 max-w-full rounded-lg border border-slate-200 pl-9 pr-3 text-sm focus:border-teal-400 focus:outline-none focus:ring-2 focus:ring-teal-100"
             />
           </div>
         </div>
@@ -173,12 +176,12 @@ function BulletinList({ onNew, onEdit, onCopy, onView }) {
         <div className="overflow-x-auto">
           <table className="min-w-full text-sm">
             <thead>
-              <tr className="bg-teal-600 text-center text-white">
-                <th className="w-12 px-3 py-2 font-semibold">SL</th>
+              <tr className="bg-teal-600 text-white">
+                <th className="w-12 px-3 py-2.5 text-center text-xs font-semibold uppercase tracking-wide">SL</th>
                 {COLUMNS.map((c) => (
-                  <th key={c.key} className="whitespace-nowrap px-3 py-2 font-semibold">
-                    <button type="button" onClick={() => toggleSort(c.key)} className="inline-flex items-center gap-1" title="Sort">
-                      {c.title}
+                  <th key={c.key} className={`whitespace-nowrap px-3 py-2.5 text-xs font-semibold uppercase tracking-wide ${c.numeric ? "w-20 text-right" : "text-left"}`}>
+                    <button type="button" onClick={() => toggleSort(c.key)} className="inline-flex items-center gap-1 uppercase tracking-wide hover:text-teal-100" title={`Sort by ${c.title}`}>
+                      {c.short || c.title}
                       {sort.key === c.key ? (
                         sort.dir === "asc" ? <ArrowUp className="h-3.5 w-3.5" /> : <ArrowDown className="h-3.5 w-3.5" />
                       ) : null}
@@ -186,7 +189,7 @@ function BulletinList({ onNew, onEdit, onCopy, onView }) {
                   </th>
                 ))}
                 {/* stays in view on wide screens while the other columns scroll */}
-                <th className="bg-teal-600 px-3 py-2 font-semibold lg:sticky lg:right-0 lg:shadow-[-8px_0_8px_-8px_rgba(15,23,42,0.18)]">Action</th>
+                <th className={`bg-teal-600 px-3 py-2.5 text-center text-xs font-semibold uppercase tracking-wide ${stickyCol}`}>Action</th>
               </tr>
               <tr className="bg-slate-50">
                 <td className="border-b border-slate-200" />
@@ -199,12 +202,13 @@ function BulletinList({ onNew, onEdit, onCopy, onView }) {
                         setFilters((f) => ({ ...f, [c.key]: e.target.value }));
                         setPage(1);
                       }}
-                      placeholder={c.title}
-                      className="w-full min-w-[70px] rounded-md border border-slate-200 px-2 py-1 text-xs focus:border-teal-400 focus:outline-none"
+                      placeholder="Filter"
+                      aria-label={`Filter by ${c.title}`}
+                      className={`h-7 w-full rounded-md border border-slate-200 bg-white px-2 text-xs placeholder:text-slate-300 focus:border-teal-400 focus:outline-none ${c.numeric ? "min-w-[56px] text-right" : "min-w-[72px]"}`}
                     />
                   </td>
                 ))}
-                <td className="border-b border-slate-200 bg-slate-50 lg:sticky lg:right-0 lg:shadow-[-8px_0_8px_-8px_rgba(15,23,42,0.18)]" />
+                <td className={`border-b border-slate-200 bg-slate-50 ${stickyCol}`} />
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
@@ -214,32 +218,50 @@ function BulletinList({ onNew, onEdit, onCopy, onView }) {
                 <tr><td colSpan={11} className="px-4 py-10 text-center text-slate-400">No operation bulletin found.</td></tr>
               ) : (
                 visible.map((r, i) => (
-                  <tr key={r.obm_id} className="group text-center hover:bg-slate-50">
-                    <td className="px-3 py-2 text-slate-500">{first + i}</td>
-                    <td className="px-3 py-2">{r.unit_name}</td>
-                    <td className="px-3 py-2">{r.buyer_name}</td>
-                    <td className="px-3 py-2 font-medium text-slate-800">{r.style}</td>
-                    <td className="whitespace-nowrap px-3 py-2">{r.line_name}</td>
-                    <td className="px-3 py-2 tabular-nums">{show(r.total_manpower)}</td>
-                    <td className="px-3 py-2 tabular-nums">{show(r.total_smv)}</td>
-                    <td className="px-3 py-2 tabular-nums">{show(r.pitch_time)}</td>
-                    <td className="px-3 py-2 tabular-nums">{show(r.efficiency)}</td>
-                    <td className="px-3 py-2 tabular-nums">{show(r.planed_working_hour)}</td>
-                    <td className="whitespace-nowrap bg-white px-3 py-2 group-hover:bg-slate-50 lg:sticky lg:right-0 lg:shadow-[-8px_0_8px_-8px_rgba(15,23,42,0.18)]">
-                      <button type="button" onClick={() => onEdit(r.obm_id)} className="mr-1.5 inline-flex items-center gap-1 rounded-md border border-teal-500 px-2 py-1 text-xs font-semibold text-teal-700 hover:bg-teal-50">
-                        <Pencil className="h-3.5 w-3.5" /> {readOnly ? "Open" : "Edit"}
+                  <tr key={r.obm_id} className="group hover:bg-teal-50/40">
+                    <td className="px-3 py-2.5 text-center text-xs tabular-nums text-slate-400">{first + i}</td>
+                    <td className="whitespace-nowrap px-3 py-2.5 text-slate-600">{r.unit_name}</td>
+                    <td className="whitespace-nowrap px-3 py-2.5 text-slate-700">{r.buyer_name}</td>
+                    {/* the style takes the room the narrow figures leave */}
+                    <td className="min-w-[260px] px-3 py-2.5">
+                      <button
+                        type="button"
+                        onClick={() => onEdit(r.obm_id)}
+                        title={readOnly ? "Open this bulletin" : "Edit this bulletin"}
+                        className="text-left font-semibold text-slate-900 hover:text-teal-700 hover:underline"
+                      >
+                        {r.stl_no}
                       </button>
-                      {!readOnly ? (
-                        <button type="button" onClick={() => onCopy(r.obm_id)} title="New bulletin from a copy of this one" className="mr-1.5 inline-flex items-center gap-1 rounded-md border border-amber-500 px-2 py-1 text-xs font-semibold text-amber-700 hover:bg-amber-50">
-                          <Copy className="h-3.5 w-3.5" /> Copy
-                        </button>
+                      {r.se_name ? (
+                        <span className="ml-2 inline-block rounded bg-slate-100 px-1.5 py-0.5 align-middle text-[11px] font-medium text-slate-500">{r.se_name}</span>
                       ) : null}
-                      <button type="button" onClick={() => onView(r.obm_id)} className="mr-1.5 inline-flex items-center gap-1 rounded-md border border-slate-300 px-2 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50">
-                        <Eye className="h-3.5 w-3.5" /> View
-                      </button>
-                      <Link to={`/line-layout?style=${r.obm_id}`} title="Open the Line Layout of this style: its saved layout, or the form to generate one" className="inline-flex items-center gap-1 rounded-md border border-blue-500 px-2 py-1 text-xs font-semibold text-blue-700 hover:bg-blue-50">
-                        <ListTree className="h-3.5 w-3.5" /> Layout
-                      </Link>
+                    </td>
+                    <td className="whitespace-nowrap px-3 py-2.5">
+                      <span className="font-medium text-slate-800">{r.hr_line_name}</span>
+                      {r.hr_floor_name ? <span className="ml-1.5 text-xs text-slate-400">{r.hr_floor_name}</span> : null}
+                    </td>
+                    <td className="px-3 py-2.5 text-right tabular-nums text-slate-700">{show(r.total_manpower)}</td>
+                    <td className="px-3 py-2.5 text-right font-semibold tabular-nums text-slate-900">{show(r.total_smv)}</td>
+                    <td className="px-3 py-2.5 text-right tabular-nums text-slate-700">{show(r.pitch_time)}</td>
+                    <td className="px-3 py-2.5 text-right tabular-nums text-slate-700">{show(r.efficiency)}</td>
+                    <td className="px-3 py-2.5 text-right tabular-nums text-slate-700">{show(r.planed_working_hour)}</td>
+                    <td className={`bg-white px-3 py-1.5 group-hover:bg-teal-50 ${stickyCol}`}>
+                      <div className="flex items-center justify-center gap-1.5">
+                        <button type="button" onClick={() => onEdit(r.obm_id)} title={readOnly ? "Open" : "Edit"} aria-label={`${readOnly ? "Open" : "Edit"} ${r.style}`} className={`${iconBtn} border-teal-200 text-teal-700 hover:border-teal-600 hover:bg-teal-600 hover:text-white`}>
+                          <Pencil className="h-4 w-4" />
+                        </button>
+                        {!readOnly ? (
+                          <button type="button" onClick={() => onCopy(r.obm_id)} title="Copy — a new bulletin from this one" aria-label={`Copy ${r.style}`} className={`${iconBtn} border-amber-200 text-amber-600 hover:border-amber-500 hover:bg-amber-500 hover:text-white`}>
+                            <Copy className="h-4 w-4" />
+                          </button>
+                        ) : null}
+                        <button type="button" onClick={() => onView(r.obm_id)} title="View — details, print, Excel" aria-label={`View ${r.style}`} className={`${iconBtn} border-slate-200 text-slate-600 hover:border-slate-700 hover:bg-slate-700 hover:text-white`}>
+                          <Eye className="h-4 w-4" />
+                        </button>
+                        <Link to={`/line-layout?style=${r.obm_id}`} title="Line Layout of this style: its saved layout, or the form to generate one" aria-label={`Line Layout of ${r.style}`} className={`${iconBtn} border-blue-200 text-blue-600 hover:border-blue-600 hover:bg-blue-600 hover:text-white`}>
+                          <ListTree className="h-4 w-4" />
+                        </Link>
+                      </div>
                     </td>
                   </tr>
                 ))
@@ -254,12 +276,12 @@ function BulletinList({ onNew, onEdit, onCopy, onView }) {
             {rows.length !== all.length ? ` (filtered from ${all.length})` : ""}
           </span>
           <div className="flex items-center gap-1">
-            <button type="button" disabled={current <= 1} onClick={() => setPage(current - 1)} className="rounded-md border border-slate-200 px-2.5 py-1 disabled:opacity-40">
+            <button type="button" disabled={current <= 1} onClick={() => setPage(current - 1)} className="rounded-md border border-slate-200 px-2.5 py-1 hover:bg-slate-50 disabled:opacity-40">
               Previous
             </button>
             <span className="rounded-md bg-teal-600 px-2.5 py-1 font-semibold text-white">{current}</span>
             <span className="px-1">of {pages}</span>
-            <button type="button" disabled={current >= pages} onClick={() => setPage(current + 1)} className="rounded-md border border-slate-200 px-2.5 py-1 disabled:opacity-40">
+            <button type="button" disabled={current >= pages} onClick={() => setPage(current + 1)} className="rounded-md border border-slate-200 px-2.5 py-1 hover:bg-slate-50 disabled:opacity-40">
               Next
             </button>
           </div>
@@ -268,6 +290,12 @@ function BulletinList({ onNew, onEdit, onCopy, onView }) {
     </div>
   );
 }
+
+// the Action column stays in view on wide screens while the others scroll
+const stickyCol = "lg:sticky lg:right-0 lg:shadow-[-8px_0_8px_-8px_rgba(15,23,42,0.18)]";
+// an action of a row: an icon, its name in the tooltip
+const iconBtn =
+  "inline-flex h-8 w-8 items-center justify-center rounded-lg border bg-white transition focus:outline-none focus:ring-2 focus:ring-teal-200";
 
 // ------------------------------------------------------------------ details (View)
 
