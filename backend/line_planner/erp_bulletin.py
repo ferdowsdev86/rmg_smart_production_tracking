@@ -440,6 +440,23 @@ def _child_row(op: dict) -> dict:
     return row
 
 
+def smv_change(op: dict, stored_smv):
+    """The SMV a saved row is to take, as ``(smv, tgt_per_hr)`` — or None when
+    it stays as stored. A row sent without an SMV (a screen from before SMV
+    could be typed) keeps its own; a blank or negative one is refused. The
+    hourly target follows the SMV: 60 minutes over the minutes of one piece."""
+    if "smv" not in op:
+        return None
+    smv = _num(op.get("smv"))
+    if smv is None:
+        raise BulletinError("SMV is required for every operation.")
+    if smv < 0:
+        raise BulletinError("SMV cannot be negative.")
+    if stored_smv is not None and round(float(stored_smv), 4) == round(smv, 4):
+        return None
+    return smv, (round(60 / smv) if smv > 0 else 0)
+
+
 def _insert_child(cur, obm_id: int, part_id, op: dict, row: dict, part_ids: set) -> int:
     operation_id = _id(op.get("operation_id"))
     mc_id = _int(op.get("mc_id"))
@@ -519,6 +536,11 @@ def save(obm_id: int, data: dict) -> dict:
             )
             stored = {int(r[0]): _same_key(*r[1:]) for r in cur.fetchall()}
             own_ids = set(stored)
+            cur.execute(
+                "SELECT id, smv FROM mbm_ie.operation_breakdown_child WHERE obm_id = %s",
+                [obm_id],
+            )
+            stored_smv = {int(r[0]): r[1] for r in cur.fetchall()}
             employees = {}
             if has_employee_column():
                 cur.execute(
@@ -572,6 +594,13 @@ def save(obm_id: int, data: dict) -> dict:
                     continue
                 if employees and row["employee_id"] != employees.get(child_id):
                     _set_employee(cur, obm_id, child_id, row["employee_id"])
+                changed = smv_change(op, stored_smv.get(child_id))
+                if changed:
+                    cur.execute(
+                        "UPDATE mbm_ie.operation_breakdown_child SET "
+                        "smv=%s, tgt_per_hr=%s, updated_at=NOW() WHERE id=%s AND obm_id=%s",
+                        [changed[0], changed[1], child_id, obm_id],
+                    )
                 # an untouched row keeps its updated_at
                 if stored[child_id] == _same_key(
                     row["tml"], row["aml"], row["op"], row["hp"], row["layout_id"],

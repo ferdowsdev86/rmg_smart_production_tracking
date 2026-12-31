@@ -300,7 +300,8 @@ export default function OperationBulletin({ obmId, copyFrom, onSaved, onBack }) 
           ? p
           : { ...p, operations: p.operations.map((o) => (o._key === key ? { ...o, ...patch } : o)) }
       ),
-      { heads: "hp" in patch }
+      // a typed SMV moves the totals, pitch, targets, TML and AML, as Confirm SMV does
+      { recalc: "smv" in patch, heads: "hp" in patch }
     );
   }
 
@@ -575,7 +576,7 @@ export default function OperationBulletin({ obmId, copyFrom, onSaved, onBack }) 
                 <Cell label="Plan Target" value={master.planed_target} onChange={setField("planed_target")} disabled={readOnly} />
               </div>
               {/* follows from the operations */}
-              <div className="flex min-w-0 flex-1 flex-wrap items-stretch gap-1.5 border-slate-200 lg:border-l lg:pl-4">
+              <div className="grid min-w-0 flex-1 basis-[420px] grid-cols-[repeat(auto-fill,minmax(84px,1fr))] gap-1.5 border-slate-200 lg:border-l lg:pl-4">
                 <Stat label="Operators" title="No Of Operator (Planed)" value={master.no_of_operator} />
                 <Stat label="Helpers" title="No Of Helper (Planed)" value={master.no_of_helper} />
                 <Stat label="Pitch" title="Pitch Time" value={master.pitch_time} />
@@ -814,6 +815,12 @@ const roInput = `${numInput} bg-slate-100 text-slate-600`;
 const rowSelect =
   "w-full min-w-[120px] rounded-md border border-slate-200 bg-white px-1.5 py-1 text-[13px] text-slate-700 focus:border-teal-400 focus:outline-none disabled:bg-slate-50";
 
+/** A typed SMV and the hourly target that follows from it (60 ÷ SMV). */
+function smvPatch(text) {
+  const smv = num(text);
+  return { smv: text, tgt_per_hr: smv > 0 ? String(Math.round(60 / smv)) : "" };
+}
+
 function PartRows({
   part, collapsed, onToggle, readOnly, attrs, lineId,
   onPick, onRemovePart, onSetOp, onDuplicate, onRemove, onNavKey,
@@ -860,7 +867,18 @@ function PartRows({
                   {!op.id ? <span className="ml-1.5 rounded bg-emerald-100 px-1 text-[10px] font-semibold text-emerald-700">new</span> : null}
                 </td>
                 <td className={`${td} whitespace-nowrap text-slate-700`}>{op.machine_name}</td>
-                <td className={td}><input type="text" readOnly value={show(op.smv)} className={roInput} {...nav("smv")} /></td>
+                <td className={td}>
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    disabled={readOnly}
+                    value={show(op.smv)}
+                    onChange={(e) => onSetOp(op._key, smvPatch(e.target.value))}
+                    title="SMV of this operation in this bulletin"
+                    className={numInput}
+                    {...nav("smv")}
+                  />
+                </td>
                 <td className={td}><input type="text" readOnly value={show(op.tgt_per_hr)} className={roInput} {...nav("tgt")} /></td>
                 <td className={td}><input type="text" readOnly value={show(op.tml)} className={roInput} {...nav("tml")} /></td>
                 <td className={td}><input type="text" inputMode="decimal" disabled={readOnly} value={show(op.aml)} onChange={edit("aml")} className={numInput} {...nav("aml")} /></td>
@@ -1093,7 +1111,7 @@ function Stat({ label, title, value, strong }) {
   const text = show(value);
   return (
     <div
-      className={`min-w-[76px] flex-1 rounded-lg border px-2 py-1 ${strong ? "border-teal-200 bg-teal-50" : "border-slate-200 bg-slate-50"}`}
+      className={`min-w-0 rounded-lg border px-2 py-1 ${strong ? "border-teal-200 bg-teal-50" : "border-slate-200 bg-slate-50"}`}
       title={title || label}
     >
       <div className="truncate text-[10px] font-medium leading-4 text-slate-500">{label}</div>
