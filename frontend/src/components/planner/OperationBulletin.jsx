@@ -531,8 +531,8 @@ export default function OperationBulletin({ obmId, copyFrom, onSaved, onBack }) 
               </span>
             </p>
           ) : null}
-          {/* master figures — same grid as the ERP form */}
-          <div className="grid grid-cols-1 gap-x-4 gap-y-1.5 md:grid-cols-3">
+          {/* what the bulletin is for */}
+          <div className="grid grid-cols-2 gap-x-4 gap-y-3 rounded-xl border border-slate-200 bg-slate-50/70 px-4 py-3 lg:grid-cols-[1fr_1.4fr_2.8fr_1.3fr]">
             <Info label="Unit" value={master.unit_name} />
             {isNew ? (
               <Pick label="Buyer">
@@ -549,41 +549,49 @@ export default function OperationBulletin({ obmId, copyFrom, onSaved, onBack }) 
               <Info label="Buyer" value={master.buyer_name} />
             )}
             {isNew ? (
-              <Pick label="Style">
+              <Pick label="Style" className="col-span-2 lg:col-span-1">
                 <StylePicker buyerId={master.buyer_id} value={master.style_name} onPick={pickStyle} />
               </Pick>
             ) : (
-              <Info label="Style" value={master.style_name} />
+              <Info label="Style" value={master.style_name} className="col-span-2 lg:col-span-1" />
             )}
-
-            <Cell label="Order Qty" value={master.order_qty} onChange={setField("order_qty")} disabled={readOnly} />
             {isNew ? (
-              <Pick label="Line No">
+              <Pick label="Line No" className="col-span-2 lg:col-span-1">
                 <select value={master.line_id} onChange={(e) => apply({ ...master, line_id: e.target.value }, parts)} className={pickCls}>
                   <option value="">Select Line Name</option>
                   {(attrs.lines || []).map((l) => <option key={l.line_id} value={l.line_id}>{l.line_name}</option>)}
                 </select>
               </Pick>
             ) : (
-              <Info label="Line No" value={master.line_name} />
+              <Info label="Line No" value={master.line_name} className="col-span-2 lg:col-span-1" />
             )}
-            <Cell label="Planed Working Hr" value={master.planed_working_hour} onChange={setField("planed_working_hour", true)} disabled={readOnly} />
+          </div>
 
-            <Cell label="Efficiency %" value={master.efficiency} onChange={setField("efficiency", true)} disabled={readOnly} />
-            <Cell label="No Of Operator (Planed)" value={master.no_of_operator} readOnly />
-            <Cell label="Machine SMV" value={master.machine_smv} readOnly />
+          {/* master figures: what is entered, and what follows from the operations */}
+          <div className="grid gap-3 lg:grid-cols-[minmax(0,5fr)_minmax(0,7fr)]">
+            <Panel title="Plan" hint={readOnly ? "As entered" : "You enter these"} tone="teal">
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-2 xl:grid-cols-3">
+                <Cell label="Order Qty" value={master.order_qty} onChange={setField("order_qty")} disabled={readOnly} />
+                <Cell label="Working Hr" title="Planed Working Hr" value={master.planed_working_hour} onChange={setField("planed_working_hour", true)} disabled={readOnly} />
+                <Cell label="Efficiency %" value={master.efficiency} onChange={setField("efficiency", true)} disabled={readOnly} />
+                <Cell label="Total Manpower" value={master.total_manpower} onChange={setField("total_manpower", true)} disabled={readOnly} />
+                <Cell label="Plan Target" value={master.planed_target} onChange={setField("planed_target")} disabled={readOnly} />
+              </div>
+            </Panel>
 
-            <Cell label={`Target 100% Efficiency (${hrs} Hrs)`} value={master.target_hndrd_eff_ten_hrs} readOnly />
-            <Cell label="No Of Helper (Planed)" value={master.no_of_helper} readOnly />
-            <Cell label="Manual SMV" value={master.manual_smv} readOnly />
-
-            <Cell label={`Target ${eff}% Efficiency (${hrs} Hrs)`} value={master.target_given_eff_ten_hrs} readOnly />
-            <Cell label="Total Manpower" value={master.total_manpower} onChange={setField("total_manpower", true)} disabled={readOnly} />
-            <Cell label="Total SMV" value={master.total_smv} readOnly />
-
-            <Cell label={`Target ${eff}% Efficiency (01 Hrs)`} value={master.target_given_eff_one_hrs} readOnly />
-            <Cell label="Plan Target" value={master.planed_target} onChange={setField("planed_target")} disabled={readOnly} />
-            <Cell label="Pitch Time" value={master.pitch_time} readOnly />
+            <Panel title="Calculated" hint="Follows from the operations" tone="slate">
+              <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+                <Stat label="Operators" title="No Of Operator (Planed)" value={master.no_of_operator} />
+                <Stat label="Helpers" title="No Of Helper (Planed)" value={master.no_of_helper} />
+                <Stat label="Pitch Time" value={master.pitch_time} />
+                <Stat label="Machine SMV" value={master.machine_smv} />
+                <Stat label="Manual SMV" value={master.manual_smv} />
+                <Stat label="Total SMV" value={master.total_smv} strong />
+                <Stat label={`Target 100% · ${hrs} hrs`} title={`Target 100% Efficiency (${hrs} Hrs)`} value={master.target_hndrd_eff_ten_hrs} />
+                <Stat label={`Target ${eff}% · ${hrs} hrs`} title={`Target ${eff}% Efficiency (${hrs} Hrs)`} value={master.target_given_eff_ten_hrs} />
+                <Stat label={`Target ${eff}% · 1 hr`} title={`Target ${eff}% Efficiency (01 Hrs)`} value={master.target_given_eff_one_hrs} strong />
+              </div>
+            </Panel>
           </div>
 
           <div className={fullscreen ? "fixed inset-0 z-50 flex flex-col gap-2 bg-white p-3" : "space-y-2"}>
@@ -1053,25 +1061,60 @@ function FilterSelect({ value, options, onChange }) {
   );
 }
 
-function Info({ label, value }) {
+const fieldLabel = "text-[11px] font-semibold uppercase tracking-wide text-slate-500";
+
+/** A fact of the bulletin that is not edited here (unit, buyer, style, line). */
+function Info({ label, value, className = "" }) {
   return (
-    <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1.3fr)] items-center gap-2">
-      <span className="text-[13px] font-semibold text-slate-700">{label}</span>
-      <span className="truncate rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-sm text-slate-700" title={value || ""}>
+    <div className={`min-w-0 ${className}`}>
+      <div className={fieldLabel}>{label}</div>
+      <div className="mt-0.5 truncate text-sm font-semibold text-slate-900" title={value || ""}>
         {value || "—"}
-      </span>
+      </div>
     </div>
   );
 }
 
 const pickCls =
-  "w-full rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-sm text-slate-900 focus:border-teal-400 focus:outline-none";
+  "h-9 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-teal-500 focus:outline-none focus:ring-2 focus:ring-teal-100";
 
-function Pick({ label, children }) {
+function Pick({ label, className = "", children }) {
   return (
-    <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1.3fr)] items-center gap-2">
-      <span className="text-[13px] font-semibold text-slate-700">{label}</span>
+    <div className={`flex min-w-0 flex-col gap-1 ${className}`}>
+      <span className={fieldLabel}>{label}</span>
       {children}
+    </div>
+  );
+}
+
+/** A titled group of master figures. */
+function Panel({ title, hint, tone, children }) {
+  return (
+    <section className="rounded-xl border border-slate-200 bg-white">
+      <header className="flex items-center justify-between gap-2 border-b border-slate-100 px-4 py-2">
+        <h3 className="flex items-center gap-2 text-sm font-bold text-slate-800">
+          <span className={`h-2 w-2 rounded-full ${tone === "teal" ? "bg-teal-500" : "bg-slate-400"}`} />
+          {title}
+        </h3>
+        <span className="text-[11px] text-slate-400">{hint}</span>
+      </header>
+      <div className="p-3">{children}</div>
+    </section>
+  );
+}
+
+/** A figure that follows from the operations — shown, never typed. */
+function Stat({ label, title, value, strong }) {
+  const text = show(value);
+  return (
+    <div
+      className={`min-w-0 rounded-lg border px-3 py-2 ${strong ? "border-teal-200 bg-teal-50" : "border-slate-200 bg-slate-50"}`}
+      title={title || label}
+    >
+      <div className="truncate text-[11px] font-medium text-slate-500">{label}</div>
+      <div className={`mt-0.5 truncate text-lg font-bold leading-6 tabular-nums ${strong ? "text-teal-800" : "text-slate-800"}`}>
+        {text === "" ? "—" : text}
+      </div>
     </div>
   );
 }
@@ -1121,10 +1164,11 @@ function StylePicker({ buyerId, value, onPick }) {
   );
 }
 
-function Cell({ label, value, onChange, readOnly, disabled }) {
+/** A master figure that is typed in. */
+function Cell({ label, title, value, onChange, readOnly, disabled }) {
   return (
-    <label className="grid grid-cols-[minmax(0,1fr)_minmax(0,1.3fr)] items-center gap-2">
-      <span className="text-[13px] font-semibold text-slate-700">{label}</span>
+    <label className="flex min-w-0 flex-col gap-1" title={title || label}>
+      <span className={`truncate ${fieldLabel}`}>{label}</span>
       <input
         type="text"
         inputMode="decimal"
@@ -1132,7 +1176,7 @@ function Cell({ label, value, onChange, readOnly, disabled }) {
         onChange={onChange}
         readOnly={readOnly}
         disabled={disabled}
-        className={`w-full rounded-lg border border-slate-200 px-3 py-1.5 text-center text-sm tabular-nums focus:border-teal-400 focus:outline-none ${readOnly || disabled ? "bg-slate-100 text-slate-600" : "bg-white text-slate-900"}`}
+        className={`h-10 w-full rounded-lg border px-3 text-center text-base font-semibold tabular-nums focus:border-teal-500 focus:outline-none focus:ring-2 focus:ring-teal-100 ${readOnly || disabled ? "border-slate-200 bg-slate-100 text-slate-600" : "border-slate-300 bg-white text-slate-900 hover:border-teal-400"}`}
       />
     </label>
   );
