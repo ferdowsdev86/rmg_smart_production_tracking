@@ -563,10 +563,6 @@ export default function SewingLinePlanner() {
             <Metric label="Bottleneck" value={`Stn ${result.bottleneck_station}`} tone="text-rose-700" />
           </div>
 
-          <ArrangeNote result={result} />
-
-          {result.assign_summary ? <AssignNote summary={result.assign_summary} /> : null}
-
           {result.transfers?.length ? (
             <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-2 text-sm text-amber-800">
               <b>Transfer suggestions:</b>{" "}
@@ -843,63 +839,9 @@ function MachineIcon({ badge }) {
   );
 }
 
-// How the positions were arranged: by the bulletin's Layout ID, or balanced
-// automatically (and why, when the bulletin could not be followed).
-function ArrangeNote({ result }) {
-  const ids = result.layout_ids;
-  if (result.arranged_by === "bulletin") {
-    const ops = result.operators || [];
-    const multi = ops.filter((o) => (o.operations || []).length > 1).length;
-    const repeated = ops.filter((o) => (o.operations || []).some((x) => x.also_at?.length)).length;
-    return (
-      <div className="rounded-xl border border-sky-200 bg-sky-50 px-4 py-2 text-sm text-sky-900">
-        <b>Arranged as per the Operation Bulletin:</b> {result.station_count} layout IDs in the bulletin = {result.station_count}{" "}
-        stations, each at its Layout ID.{" "}
-        {multi ? `${multi} station${multi === 1 ? " has" : "s have"} more than one process. ` : ""}
-        {repeated
-          ? `${repeated} stations do a process that is also at other layout IDs ("also at …"); such a process counts once, so total SMV is ${result.total_smv}${
-              result.bulletin_smv_sum && result.bulletin_smv_sum !== result.total_smv ? ` (the bulletin's row total is ${result.bulletin_smv_sum})` : ""
-            }.`
-          : ""}
-      </div>
-    );
-  }
-  if (!ids || result.inputs?.arrange === "auto") return null;
-  return (
-    <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-2 text-sm text-amber-900">
-      <b>Balanced automatically:</b>{" "}
-      {ids.with_id
-        ? `only ${ids.with_id} of ${ids.total} operations in this bulletin have a Layout ID.`
-        : "this bulletin has no Layout ID on its operations."}{" "}
-      Fill the Layout ID column in the Operation Bulletin to arrange the line by it.
-    </div>
-  );
-}
-
 function assignedText(sm) {
   const need = sm.positions - sm.no_machine_needed;
   return `${sm.assigned} of ${need} positions got a machine of their type`;
-}
-
-// How many positions have a machine of their own type, and which machine
-// types the line is short of.
-function AssignNote({ summary: sm }) {
-  const ok = !sm.unassigned;
-  return (
-    <div className={`rounded-xl border px-4 py-2 text-sm ${ok ? "border-emerald-200 bg-emerald-50 text-emerald-800" : "border-rose-200 bg-rose-50 text-rose-800"}`}>
-      <b>Machines matched by type:</b> {assignedText(sm)}
-      {sm.borrowed ? ` (${sm.borrowed} borrowed from another line)` : ""}
-      {sm.no_machine_needed ? ` · ${sm.no_machine_needed} helper / iron positions need no machine` : ""}.
-      {ok ? null : (
-        <>
-          {" "}
-          <b>Still without a machine:</b> {sm.short.map((x) => `${x.machine_type} × ${x.count}`).join(", ")}. No free machine of
-          these types is recorded on the line — give each of these stations its device with the <b>Scan</b> button
-          in the IoT device column, and set the machine&apos;s real type in <b>Machine List</b>.
-        </>
-      )}
-    </div>
-  );
 }
 
 // The station's IoT device (the machine number the device reports under) with
