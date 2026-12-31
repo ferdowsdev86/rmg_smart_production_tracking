@@ -647,13 +647,31 @@ def backfill_devices() -> int:
     return written
 
 
-def get_layout(obm_id: int, line_no: int, floor: int, layout_date: str | None = None) -> dict | None:
-    """Return the saved layout: the child snapshot for the date if one exists,
-    otherwise the master. ``None`` when nothing is saved for this style+line.
+def stands_now(snapshot_date, snapshot_saved, newest_date, master_saved) -> bool:
+    """Is a date-wise snapshot the layout as it stands now? It is when it
+    was written by the last save, or when no later day has a snapshot.
 
-    The current layout (the master, or the snapshot written by the last save)
-    is shown with the devices of ``line_layout_iot_device``; an older
-    snapshot keeps the devices it was saved with."""
+    A save writes the master and the snapshot of ONE day. A screen that
+    saves under an earlier day (it stayed open overnight) leaves the newest
+    snapshot behind the master: that snapshot still is the current layout —
+    read from the master, with the devices of the device table — and must
+    not be shown as it was written, without the devices saved since."""
+    if snapshot_saved == master_saved:
+        return True
+    if snapshot_date is None or newest_date is None:
+        return newest_date is None
+    return str(snapshot_date) >= str(newest_date)
+
+
+def get_layout(obm_id: int, line_no: int, floor: int, layout_date: str | None = None) -> dict | None:
+    """Return the saved layout as it stood on ``layout_date``, or as it
+    stands now when no date is given. ``None`` when nothing is saved for
+    this style+line.
+
+    The layout as it stands now is the master with the devices of
+    ``line_layout_iot_device`` — whatever day the last save was written
+    under. Only the snapshot of an earlier day than the newest one is
+    history: it keeps the stations and devices it was saved with."""
     ensure_tables()
     master = _rows(
         f"SELECT * FROM {MASTER_TABLE} WHERE obm_id=%s AND line_no=%s AND floor=%s LIMIT 1",
@@ -662,18 +680,23 @@ def get_layout(obm_id: int, line_no: int, floor: int, layout_date: str | None = 
     if not master:
         return None
     master = master[0]
-    found = None
+    child = None
     if layout_date:
         child = _rows(
             f"SELECT * FROM {CHILD_TABLE} WHERE obm_id=%s AND line_no=%s AND floor=%s "
             f"AND layout_date=%s LIMIT 1",
             [obm_id, line_no, floor, layout_date],
         )
-        if child:
-            found = _unpack(child[0], source="child")
-            if child[0].get("updated_at") != master.get("updated_at"):
-                return found
-    found = found or _unpack(master, source="master")
+        child = child[0] if child else None
+    if child:
+        newest = _rows(
+            f"SELECT MAX(layout_date) AS newest FROM {CHILD_TABLE} WHERE master_id=%s", [master["id"]]
+        )[0]["newest"]
+        if not stands_now(child.get("layout_date"), child.get("updated_at"), newest, master.get("updated_at")):
+            return _unpack(child, source="child")
+    found = _unpack(master, source="master")
+    if child:
+        found.update(source="child", layout_date=str(child["layout_date"]))
     found["result"] = apply_devices(found["result"], devices_of([master["id"]]).get(int(master["id"]), []))
     return found
 
@@ -690,8 +713,9 @@ def list_saved_dates(obm_id: int, line_no: int, floor: int) -> list[str]:
 
 def layouts_for_lines(line_keys, on_date) -> list[dict]:
     """Every saved layout of these ``(floor, line_no)`` keys as it stood on
-    ``on_date``: the newest date-wise snapshot up to that day, else the
-    master. Each row: obm_id, line_no, floor, style_no, updated_at, result.
+    ``on_date``: the layout as it stands now (the master with its devices)
+    when no later day has a snapshot, else the newest date-wise snapshot up
+    to that day. Each row: obm_id, line_no, floor, style_no, updated_at, result.
     Read-only — returns ``[]`` when the tables do not exist yet."""
     keys = {(int(f), int(ln)) for f, ln in line_keys}
     if not keys:
@@ -704,12 +728,14 @@ def layouts_for_lines(line_keys, on_date) -> list[dict]:
             f"FROM {MASTER_TABLE} WHERE line_no IN ({marks})",
             line_nos,
         )
+        # per layout: the newest snapshot up to that day, and its newest at all
         children = _rows(
-            f"SELECT c.master_id, c.layout_json, c.updated_at FROM {CHILD_TABLE} c "
-            f"JOIN (SELECT master_id, MAX(layout_date) AS d FROM {CHILD_TABLE} "
-            f"      WHERE line_no IN ({marks}) AND layout_date <= %s GROUP BY master_id) x "
+            f"SELECT c.master_id, c.layout_date, c.layout_json, c.updated_at, x.newest FROM {CHILD_TABLE} c "
+            f"JOIN (SELECT master_id, MAX(layout_date) AS newest, "
+            f"             MAX(CASE WHEN layout_date <= %s THEN layout_date END) AS d "
+            f"      FROM {CHILD_TABLE} WHERE line_no IN ({marks}) GROUP BY master_id) x "
             f"  ON x.master_id = c.master_id AND x.d = c.layout_date",
-            [*line_nos, str(on_date)],
+            [str(on_date), *line_nos],
         )
     except Exception:
         return []
@@ -722,14 +748,17 @@ def layouts_for_lines(line_keys, on_date) -> list[dict]:
     out = []
     for m in masters:
         src = snapshot.get(int(m["id"])) or m
+        # the layout as it stands now is the master with the devices of the
+        # device table; only an earlier day's snapshot is read as it was saved
+        if src is not m and stands_now(src.get("layout_date"), src.get("updated_at"), src.get("newest"), m.get("updated_at")):
+            src = m
         try:
             result = json.loads(src.get("layout_json") or "null")
         except (TypeError, ValueError):
             result = None
         if not isinstance(result, dict):
             continue
-        # the layout as it stands now carries the devices of the device table
-        if src is m or src.get("updated_at") == m.get("updated_at"):
+        if src is m:
             result = apply_devices(result, devices.get(int(m["id"]), []))
         out.append(
             {

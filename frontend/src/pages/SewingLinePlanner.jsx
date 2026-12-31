@@ -183,10 +183,14 @@ export default function SewingLinePlanner() {
       toast(`Layout updated to the bulletin's Layout IDs · ${parts.join(" · ")}`, { icon: "🔄", duration: 8000 });
     }
   }
+  // The layout is always read as it is saved now, and saved under today's
+  // date by the server. The punch date only picks the day whose punches are
+  // shown: sent along, it made a screen with another day in it (left open
+  // overnight) read an older snapshot, without the devices saved since.
   const savedLayout = (s, id) =>
     api
       .get("/line-planner/erp/saved-layout/", {
-        params: { obm_id: Number(id), line_no: s?.line_id ?? 0, floor: s?.floor_id ?? 0, date: punchDate },
+        params: { obm_id: Number(id), line_no: s?.line_id ?? 0, floor: s?.floor_id ?? 0 },
       })
       .then((r) => r.data);
 
@@ -274,7 +278,7 @@ export default function SewingLinePlanner() {
     scope: { id: "lp-save-layout" },
     mutationFn: () =>
       api
-        .post("/line-planner/erp/save-layout/", { result, date: punchDate, expect_new: !isSaved, keep_devices: isSaved })
+        .post("/line-planner/erp/save-layout/", { result, expect_new: !isSaved, keep_devices: isSaved })
         .then((r) => r.data),
     onSuccess: (d) => {
       if (d.result) setResult(d.result);
@@ -299,7 +303,7 @@ export default function SewingLinePlanner() {
     scope: { id: "lp-save-layout" },
     mutationFn: (v) =>
       api
-        .post("/line-planner/erp/station-device/", { ...v.key, slot_no: v.slot_no, station_no: v.station_no, device: v.device, date: punchDate })
+        .post("/line-planner/erp/station-device/", { ...v.key, slot_no: v.slot_no, station_no: v.station_no, device: v.device })
         .then((r) => r.data),
     onSuccess: (d, v) => {
       deviceSaves.current -= 1;

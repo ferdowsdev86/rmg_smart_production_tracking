@@ -37,6 +37,8 @@ from datetime import date, datetime, time, timedelta
 from django.db import connections
 from django.utils import timezone
 
+from mbm_automation.layout_choice import running_layout as _running_layout, same_style as _same_style
+
 WINDOW_MIN = 60            # "now" = the last 60 working minutes
 QUEUE_MAX_AGE_MIN = 240    # an older bundle is not counted as waiting
 STALL_MIN = 25             # logged in, no bundle for this long (or 2.5 cycles)
@@ -210,25 +212,6 @@ def _line_target(floor: int, line_no: int, first_machine: int | None, on_date: d
     return out
 
 
-def _norm_style(text) -> str:
-    return "".join(ch for ch in str(text or "").upper() if ch.isalnum())
-
-
-def _same_style(saved, running_styles) -> bool:
-    """Is a saved / bulletin style one of the styles the line is running —
-    also under another spelling of the ERP or as another colour of it?"""
-    from mbm_automation.style_names import style_match
-
-    key = _norm_style(saved)
-    if not key:
-        return False
-    for style in running_styles:
-        r = _norm_style(style)
-        if r and (key in r or r in key or style_match(style, saved)):
-            return True
-    return False
-
-
 def _layout_candidates(floor: int, line_no: int) -> list[dict]:
     from line_planner import layout_store
 
@@ -265,10 +248,8 @@ def _pick_layout(floor, line_no, on_date, obm_id, running_styles, candidates) ->
     if obm_id:
         chosen, how = int(obm_id), "selected"
     else:
-        for c in candidates:
-            if _same_style(c["style_no"], running_styles):
-                chosen, how = c["obm_id"], "running style"
-                break
+        chosen = _running_layout(candidates, running_styles)
+        how = "running style" if chosen else ""
     if not chosen:
         return None, ""
     try:
