@@ -1,3 +1,4 @@
+import { hourEfficiency } from "./hourlyMetrics";
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { ArrowDown, ArrowUp, Check, ChevronDown, ClipboardCheck, ExternalLink, Fingerprint, Search, X } from "lucide-react";
@@ -147,6 +148,7 @@ function HeadRow({ label, hint, children }) {
 /* A machine's numbers over everything it sewed — the machine lists. */
 function machineNumbers(m) {
   return {
+    processRows: m.layout?.styles,
     pcs: m.total,
     byHour: m.byHour,
     hourTarget: m.machineHourTarget,
@@ -189,6 +191,7 @@ function styleNumbers(m, styles, slot, lineTarget) {
   const mixed = allPcs > pcs;
   const basis = m.layout?.worked_basis === "punch" ? "punch" : "clock, no punch";
   return {
+    processRows: mine,
     pcs,
     byHour,
     hourTarget,
@@ -739,7 +742,8 @@ const FILTERS = [
   { id: "defects", label: "Has defects" },
 ];
 
-export default function MachineHeatmap({ D, shift, mach, staff, people, peopleLoading = false, compactDefault = false, styleSel = null, onStyleSel }) {
+export default function MachineHeatmap({ management = false, D, shift, mach, staff, people, peopleLoading = false, compactDefault = false, styleSel = null, onStyleSel }) {
+  const [metric, setMetric] = useState("Output");
   const [filterSel, setFilter] = useState(null); // null = the default of the day shown
   const [q, setQ] = useState("");
   // "line" = the machines of the line, each with its station and style;
@@ -796,7 +800,7 @@ export default function MachineHeatmap({ D, shift, mach, staff, people, peopleLo
   const isInactive = (m) => live && !(staffMap[String(m.mid)] || []).some((r) => r.still_in);
   // today the table opens on the machines that are active now; another day
   // has no "now", so it lists every machine
-  const filter = filterSel && (live || !FILTERS.find((f) => f.id === filterSel)?.liveOnly) ? filterSel : live ? "active" : "all";
+  const filter = filterSel && (live || !FILTERS.find((f) => f.id === filterSel)?.liveOnly) ? filterSel : live && (!management || shift.elapsedHrs < shift.totalHrs) ? "active" : "all";
 
   const hours = (D.hourly || []).map((s) => ({ hour: s.hour, label: s.label }));
   const nowH = shift.nowH;
@@ -1239,6 +1243,23 @@ export default function MachineHeatmap({ D, shift, mach, staff, people, peopleLo
         ) : null}
       </div>
 
+      {management && (
+        <div className="mb-3 flex flex-wrap items-center gap-2 text-xs">
+          <b>Hourly view</b>
+          {["Output", "Target", "Achieved %", "Efficiency %", "NPT min"].map(name => (
+            <button type="button" key={name} aria-pressed={name === metric} onClick={() => setMetric(name)}
+              className={"rounded-md px-2.5 py-1.5 font-semibold " + (name === metric ? "bg-slate-800 text-white" : "bg-slate-100 text-slate-600 hover:bg-slate-200")}>{name}</button>
+          ))}
+          <span className="text-slate-600">{{
+            Output: "Pieces per operation · select a cell for details",
+            Target: "Pieces per hour · layout target, then line rate if unavailable",
+            "Achieved %": "Output ÷ hourly target · 100% meets target",
+            "Efficiency %": "Estimated from SMV and punch time · lunch allocated to 13–14 · mixed time split by pieces · — unavailable",
+            "NPT min": "Minutes stopped per machine, across styles",
+          }[metric]}</span>
+        </div>
+      )}
+
       <div ref={wrapRef} className="overflow-auto rounded-lg ring-1 ring-slate-200" style={{ maxHeight: "72vh", "--station-w": `${leftPx}px` }}>
         <table className="min-w-full border-separate border-spacing-0 text-center tabular-nums">
           <thead className="sticky top-0 z-20">
@@ -1536,6 +1557,16 @@ export default function MachineHeatmap({ D, shift, mach, staff, people, peopleLo
                     const st = hourState(h.hour);
                     const npt = m.nptHourBadges[h.hour];
                     const tgt = n.targetAt(h.hour);
+                    const eff = metric === "Efficiency %" ? hourEfficiency(mh, n.processRows, h.hour, v, m.byHour[h.hour]) : null;
+                    const shown = metric === "Target" ? (tgt ? Math.round(tgt) : "—")
+                      : metric === "Achieved %" ? (tgt ? Math.round(100 * v / tgt) : "—")
+                      : metric === "Efficiency %" ? eff ?? "—"
+                      : metric === "NPT min" ? npt || 0 : v;
+                    const neutral = { background: "#f1f5f9", color: "#475569" };
+                    const paint = st === "future" || shown === "—" || metric === "Target" ? neutral
+                      : metric === "NPT min" ? npt ? { background: "#ede9fe", color: "#6d28d9" } : neutral
+                      : metric === "Efficiency %" ? { background: "#e0f2fe", color: "#075985" }
+                      : v === 0 && other > 0 ? OTHER_STYLE_CELL : cellStyle(v, tgt, st, lineRunning);
                     return (
                       <td
                         key={h.hour}
@@ -1543,10 +1574,10 @@ export default function MachineHeatmap({ D, shift, mach, staff, people, peopleLo
                         className={`cursor-pointer border-b border-slate-200 px-[2px] py-1 align-middle ${st === "now" ? "bg-blue-50/60" : ""}`}
                         title={`M${m.mid} ${h.label}: ${v} pcs${byStation ? ` of ${slot ? item.plan.style : viewLabel}` : ""}${tgt ? ` / ${Math.round(tgt)} ${fromLayout ? "layout target" : "line target"} (${Math.round((v / tgt) * 100)}%)` : ""}${other ? ` · ${other} pcs of another style` : ""}${npt ? ` · NPT ${npt}m` : ""}${m.operator ? ` · ${m.operator}` : ""}`}
                       >
-                        <div className={`relative mx-auto flex ${pillH} min-w-[32px] items-center justify-center rounded-md ${st === "now" ? "ring-2 ring-blue-400" : ""}`} style={v === 0 && other > 0 && st !== "future" ? OTHER_STYLE_CELL : cellStyle(v, tgt, st, lineRunning)}>
-                          {st === "future" ? "" : v || "0"}
-                          {npt ? <span className="absolute right-0.5 top-0 text-[8px]">⏸</span> : null}
-                          {mach.bottleneck[h.hour] === m.mid && !n.mixed && st !== "future" ? <span className="absolute bottom-0 left-0.5 text-[8px]" title="Bottleneck this hour">▾</span> : null}
+                        <div className={`relative mx-auto flex ${pillH} min-w-[32px] items-center justify-center rounded-md ${st === "now" ? "ring-2 ring-blue-400" : ""}`} style={paint}>
+                          {st === "future" ? "" : shown}
+                          {npt && metric !== "NPT min" ? <span className="absolute right-0.5 top-0 text-[8px]">⏸</span> : null}
+                          {metric === "Output" && mach.bottleneck[h.hour] === m.mid && !n.mixed && st !== "future" ? <span className="absolute bottom-0 left-0.5 text-[8px]" title="Bottleneck this hour">▾</span> : null}
                         </div>
                       </td>
                     );
@@ -1581,7 +1612,7 @@ export default function MachineHeatmap({ D, shift, mach, staff, people, peopleLo
             <tr className={`${cellText} font-bold`}>
               <td className="sticky left-0 z-30 border-r border-t-2 border-slate-300 bg-slate-100 px-2 py-1 text-left text-slate-700">{byStation ? <span className="block max-w-[var(--station-w)] truncate">TOTAL · {viewLabel}</span> : lineMode ? `TOTAL · ${listedRows.length} machine${listedRows.length === 1 ? "" : "s"} listed` : "LINE TOTAL"}</td>
               {visibleHours.map((h, i) => (
-                <td key={h.hour} className="border-t-2 border-slate-300 bg-slate-100 px-0.5 text-slate-800">{hourTotals[i] || "·"}</td>
+                <td key={h.hour} className="border-t-2 border-slate-300 bg-slate-100 px-0.5 text-slate-800">{metric === "Output" ? hourTotals[i] || "·" : "—"}</td>
               ))}
               {foldCol ? <td className="border-t-2 border-slate-300 bg-slate-100" /> : null}
               <td className="border-t-2 border-slate-300 bg-slate-200 px-1.5 text-slate-900">{fmt(lineTotal)}</td>
@@ -1596,8 +1627,9 @@ export default function MachineHeatmap({ D, shift, mach, staff, people, peopleLo
         </table>
       </div>
 
-      <p className="mt-1.5 text-[10px] leading-snug text-slate-400">
-The table opens on the machines that are <span className="font-semibold text-slate-500">active now</span> — each row has its station, machine and the style it is sewing on one line, with the pieces of everything it sewed today. A machine stands under the style it <span className="font-semibold text-slate-500">scanned</span>: until its first scan of the day it is <span className="font-semibold text-slate-500">No style</span>, without a station or process (a line that sews one style lists every machine by that style&apos;s layout). The number on a style card is the machines on that style right now; <span className="font-semibold text-slate-500">All</span> adds the machines that signed out. Click a style above for the stations of its layout. That station list shows one style at a time: only the stations of its saved line layout (<span className="font-semibold text-slate-500">St</span> = station), each with its process and SMV, and only that style's pieces — click a style above to switch. A machine that sewed the style without being in its layout stays behind <span className="font-semibold text-slate-500">+ outside layout</span>; a grey 0 = the machine made another style in that hour. The other sort orders list every machine with all its styles.{" "}
+      <details className="mt-2 text-xs leading-relaxed text-slate-600">
+        <summary className="cursor-pointer font-semibold">How to read station output, targets and efficiency</summary>
+        <p>Each row has its station, machine and the style it is sewing on one line, with the pieces of everything it sewed today. A machine stands under the style it <span className="font-semibold text-slate-500">scanned</span>: until its first scan of the day it is <span className="font-semibold text-slate-500">No style</span>, without a station or process (a line that sews one style lists every machine by that style&apos;s layout). The number on a style card is the machines on that style right now; <span className="font-semibold text-slate-500">All</span> adds the machines that signed out. Click a style above for the stations of its layout. That station list shows one style at a time: only the stations of its saved line layout (<span className="font-semibold text-slate-500">St</span> = station), each with its process and SMV, and only that style's pieces — click a style above to switch. A machine that sewed the style without being in its layout stays behind <span className="font-semibold text-slate-500">+ outside layout</span>; a grey 0 = the machine made another style in that hour. The other sort orders list every machine with all its styles.{" "}
         Each station lists who is on the machine — the one leading it (punched in now, most pieces) in full, the others as small faces beside the name (click them for everyone): <span className="font-semibold text-slate-500">Active</span> = punched into the machine now, <span className="font-semibold text-slate-500">Left</span> = signed out (in → out time, worked time and own pieces stay listed); a machine nobody is punched into is <span className="font-semibold text-slate-500">Inactive</span>; the skill badge is from the skill matrix for that process (✓ skilled · ≈ similar skill · ✕ no skill · ? not graded).{" "}
         The button at the end of a station's line <span className="font-semibold text-slate-500"><ClipboardCheck className="inline h-3 w-3 text-indigo-600" /> ▾</span> opens the person the Operation Bulletin assigns to it (<span className="font-semibold text-slate-500">Show assigned</span> opens every row): <span className="font-semibold text-slate-500">✓</span> = the same person is on the machine, a face ringed amber = at another machine, ringed red = no punch; <span className="font-semibold text-slate-500">+1 style</span> = the machine also sewed another style, listed in the opened row.{" "}
         <span className="font-semibold text-slate-500">Target</span> = hour target × hours worked so far; <span className="font-semibold text-slate-500">± Target</span> = total − target (red = behind, green = ahead).{" "}
@@ -1605,7 +1637,8 @@ The table opens on the machines that are <span className="font-semibold text-sla
         When a line sews more than one style, each style's pieces use that style's own layout. <span className="font-semibold">~</span> = part of the pieces have no layout SMV (estimate) ·
         <span className="italic"> italic target</span> = line hour target (machine not in a layout) · <span className="inline-block h-1.5 w-1.5 rounded-full bg-blue-500 align-middle" /> = style sewn now.{" "}
         The whole day's hours are on screen when they fit; <span className="font-semibold text-slate-500">◂</span> beside the last hour folds the hours to come away and gives the room to the people.
-      </p>
+        </p>
+      </details>
 
       {drawer ? <MachineDrawer drawer={drawer} D={D} onClose={() => setDrawer(null)} hours={hours} staffRows={staff?.machines?.[String(drawer.machine.mid)] || []} staffLoaded={!!staffMap} live={live} /> : null}
     </Panel>

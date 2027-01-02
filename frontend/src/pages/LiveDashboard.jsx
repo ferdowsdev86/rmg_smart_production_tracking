@@ -1,3 +1,4 @@
+import ManagementBoard from "../components/livedash/ManagementBoard";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
@@ -139,10 +140,10 @@ export default function LiveDashboard() {
       api.get("/automation/floor_overview_detail/", { params: { kind: "defect", date } }).then((r) => {
         const agg = new Map();
         for (const row of r.data.rows || []) agg.set(row.defect_name, (agg.get(row.defect_name) || 0) + (row.pcs || 0));
-        return [...agg.entries()].map(([name, pcs]) => ({ name, pcs })).sort((a, b) => b.pcs - a.pcs);
+        return { rows: r.data.rows || [], types: [...agg.entries()].map(([name, pcs]) => ({ name, pcs })).sort((a, b) => b.pcs - a.pcs) };
       }),
     enabled: !!token,
-    staleTime: 60_000,
+    refetchInterval: 30_000,
   });
 
   const derived = useMemo(() => {
@@ -192,7 +193,8 @@ export default function LiveDashboard() {
   const scrollTo = (id) => document.getElementById(id)?.scrollIntoView({ behavior: "smooth", block: "start" });
   const stale = agoS > DASH.STALE_SECONDS;
   const tv = view === "tv";
-  const showMgmt = !tv || tvPane === 0;
+  const management = view === "management";
+  const showMgmt = !management && (!tv || tvPane === 0);
   const showFloor = view === "floor" || (tv && tvPane === 1);
 
   return (
@@ -212,9 +214,9 @@ export default function LiveDashboard() {
             <span className="sm:hidden">Live Dashboard</span>
             <span className="hidden sm:inline">Live Production &amp; Quality Dashboard</span>
           </h1>
-          <span className="rounded-md bg-slate-800 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-white">{line0?.label ? `Line ${line0.label}` : "—"}</span>
+          <span className="rounded-md bg-slate-800 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-white">{D.lines?.length > 1 ? `${D.lines.length} lines` : line0?.label ? `Line ${line0.label}` : "—"}</span>
           <span className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] font-semibold text-slate-500">
-            <span className={`h-1.5 w-1.5 rounded-full ${stale ? "bg-rose-500" : "animate-pulse bg-emerald-500"}`} /> Live · {DASH.REFRESH_MS / 1000}s
+            <span className={`h-1.5 w-1.5 rounded-full ${stale ? "bg-rose-500" : "animate-pulse bg-emerald-500"}`} /> {stale ? "Stale" : shift.isToday ? "Live" : "History"} · updated {agoS}s ago
           </span>
         </div>
         <div className="flex flex-wrap items-center gap-1.5">
@@ -234,7 +236,7 @@ export default function LiveDashboard() {
           </div>
           <input type="date" value={date} onChange={(e) => setDate(e.target.value)} className="rounded-lg border border-slate-200 px-2 py-1.5 text-[12px]" />
           <span className="hidden rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-[12px] font-semibold tabular-nums text-slate-700 sm:inline-flex">{clock}</span>
-          <Link to="/quality-dashboard" className="inline-flex items-center gap-1 rounded-lg border border-emerald-600 bg-emerald-600 px-2.5 py-1.5 text-[12px] font-semibold text-white hover:bg-emerald-700" title="Quality manager's dashboard: pass vs target, DHU, defects, who and why, action plan">
+          <Link to={`/quality-dashboard?date=${date}`} className="inline-flex items-center gap-1 rounded-lg border border-emerald-600 bg-emerald-600 px-2.5 py-1.5 text-[12px] font-semibold text-white hover:bg-emerald-700" title="Quality manager's dashboard: pass vs target, DHU, defects, who and why, action plan">
             <ShieldCheck className="h-3.5 w-3.5" /> Quality Dashboard
           </Link>
           <Link to="/sewing-line" className="inline-flex items-center gap-1 rounded-lg border border-blue-600 bg-blue-600 px-2.5 py-1.5 text-[12px] font-semibold text-white hover:bg-blue-700" title="Line monitoring: every machine's hour target, achieved, WIP and NPT, and where the bottleneck is">
@@ -249,7 +251,12 @@ export default function LiveDashboard() {
         </div>
       </div>
 
-      <HealthHero shift={shift} health={health} lastUpdated={agoS} stale={stale} />
+      {management ? (
+        <ManagementBoard key={date} D={D} shift={shift} rates={rates} mach={mach} alerts={alerts}
+          insights={insights} defects={defTypesQ} chartRef={chartRef}>
+          <MachineHeatmap management D={D} shift={shift} mach={mach} staff={staffQ.data} people={peopleFresh ? peopleQ.data : null} peopleLoading={peopleQ.isLoading || (!peopleFresh && peopleQ.isFetching)} styleSel={stationStyle} onStyleSel={setStationStyle} compactDefault={tv || view === "floor"} />
+        </ManagementBoard>
+      ) : <HealthHero shift={shift} health={health} lastUpdated={agoS} stale={stale} />}
 
       {showMgmt ? (
         <>
@@ -263,13 +270,13 @@ export default function LiveDashboard() {
         </>
       ) : null}
 
-      {!tv || tvPane === 1 ? (
+      {!management && (!tv || tvPane === 1) ? (
         <MachineHeatmap D={D} shift={shift} mach={mach} staff={staffQ.data} people={peopleFresh ? peopleQ.data : null} peopleLoading={peopleQ.isLoading || (!peopleFresh && peopleQ.isFetching)} styleSel={stationStyle} onStyleSel={setStationStyle} compactDefault={tv || view === "floor"} />
       ) : null}
 
       {showMgmt ? (
         <>
-          <QualityPanel D={D} defectTypes={defTypesQ.data} />
+          <QualityPanel D={D} defectTypes={defTypesQ.data?.types} />
           <div className="grid gap-3 xl:grid-cols-3">
             <NptPanel D={D} />
             <PerformersPanel mach={mach} />
@@ -286,7 +293,6 @@ export default function LiveDashboard() {
       ) : null}
 
       {/* TODO (data missing from current APIs):
-          - per-machine hourly TARGET (falls back to line hour target ÷ running machines)
           - per-machine per-hour defect counts (badge shown at day level)
           - operation/section grouping beyond line_layout.machin_name
           - PNG snapshot of the full page (chart PNG + print are provided) */}

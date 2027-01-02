@@ -50,7 +50,7 @@ export default function NptPanel({ D }) {
           ))}
         </div>
       ) : (
-        <div className="rounded-lg bg-emerald-50 px-3 py-2 text-[12px] font-semibold text-emerald-700">✓ No NPT today — full time productive.</div>
+        <div className="rounded-lg bg-emerald-50 px-3 py-2 text-[12px] font-semibold text-emerald-700">No NPT recorded for this date.</div>
       )}
       {topMachines.length ? (
         <div className="mt-2 flex flex-wrap gap-1.5">

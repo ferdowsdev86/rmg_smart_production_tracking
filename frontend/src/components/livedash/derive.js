@@ -1,3 +1,4 @@
+import { addStop } from "./hourlyMetrics";
 import { DASH } from "./config";
 
 /* ----------------------------------------------------------------------
@@ -102,12 +103,6 @@ export function deriveHealth(D, shift, rates, now) {
 
 /* ---------------- machines -------------------------------------------- */
 
-function nptStartHour(row) {
-  const t = String(row.start_at || "");
-  const m = t.match(/^(\d{1,2}):/);
-  return m ? parseInt(m[1], 10) : null;
-}
-
 export function deriveMachines(D, shift, rates, operators) {
   const hrs = D.hourly || [];
   const hourList = hrs.map((s) => s.hour);
@@ -118,12 +113,9 @@ export function deriveMachines(D, shift, rates, operators) {
   for (const r of D.npt?.rows || []) {
     const mid = num(r.machin_id);
     if (r.is_open) openNpt.set(mid, r);
-    const h = nptStartHour(r);
-    if (h != null) {
-      const bag = nptHourBadges.get(mid) || {};
-      bag[h] = (bag[h] || 0) + num(r.minutes);
-      nptHourBadges.set(mid, bag);
-    }
+    const bag = nptHourBadges.get(mid) || {};
+    addStop(bag, r.start_at, r.minutes);
+    nptHourBadges.set(mid, bag);
   }
 
   const rows = (D.machine_hours || []).map((m) => {

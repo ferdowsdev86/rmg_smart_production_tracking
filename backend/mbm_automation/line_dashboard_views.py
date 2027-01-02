@@ -877,7 +877,7 @@ class FloorOverviewView(APIView):
                     "events": npt_events,
                     "open_events": npt_open,
                     "machines": npt_machines,
-                    "rows": npt_rows[:8],
+                    "rows": npt_rows,  # hourly station totals need every stop
                 },
             }
         )

@@ -1,4 +1,4 @@
-import { useMemo, useRef } from "react";
+import { useMemo, useState } from "react";
 import ReactECharts from "echarts-for-react";
 
 import { BRAND_BLUE } from "./config";
@@ -11,7 +11,8 @@ const AXIS = {
   splitLine: { lineStyle: { color: "#f1f5f9" } },
 };
 
-export default function HourlyChart({ D, shift, rates, chartRef }) {
+export default function HourlyChart({ D, shift, rates, chartRef, management = false }) {
+  const [cumulative, setCumulative] = useState(false);
   const option = useMemo(() => {
     const hrs = D.hourly || [];
     const nowH = shift.nowH;
@@ -20,6 +21,25 @@ export default function HourlyChart({ D, shift, rates, chartRef }) {
     let ca = 0;
     const cumT = hrs.map((s) => (ct += s.target || 0));
     const cumA = hrs.map((s) => (!shift.isToday || s.hour <= nowH ? (ca += s.actual || 0) : null));
+    if (management) {
+      const actual = cumulative ? cumA : hrs.map(h => shift.isToday && h.hour > nowH ? null : h.actual ?? 0);
+      const targets = cumulative ? cumT : hrs.map(h => h.overtime ? null : h.target ?? null);
+      return {
+        animation: false,
+        grid: { top: 42, left: 8, right: 10, bottom: 10, containLabel: true },
+        tooltip: { trigger: "axis", confine: true },
+        legend: { left: 0, itemHeight: 9, textStyle: { color: "#475569" } },
+        xAxis: { ...AXIS, type: "category", data: hrs.map(h => h.label), splitLine: { show: false } },
+        yAxis: { ...AXIS, type: "value", minInterval: 1, splitNumber: 4 },
+        series: [
+          { name: "Achieved (pcs)", z: 4, type: cumulative ? "line" : "bar", data: actual,
+            barMaxWidth: 32, itemStyle: { color: "#0d9488", borderRadius: [4,4,0,0] },
+            label: { show: !cumulative, position: "top", distance: 6, fontSize: 11, color: "#0f172a", backgroundColor: "#ffffffdd", padding: 1 } },
+          { name: "Target", z: 5, type: "line", data: targets, symbolSize: 5,
+            itemStyle: {color: "#475569"}, lineStyle: { type: "dashed", width: 2 } },
+        ],
+      };
+    }
     const gap = hrs.map((s, i) => (cumA[i] == null ? null : Math.max(0, cumT[i] - cumA[i])));
     // dashed projection from the current hour onward
     const proj = hrs.map((s, i) => {
@@ -74,7 +94,23 @@ export default function HourlyChart({ D, shift, rates, chartRef }) {
         { name: "Projection", type: "line", yAxisIndex: 1, data: proj, symbol: "none", lineStyle: { color: "#94a3b8", width: 2, type: [2, 4] } },
       ],
     };
-  }, [D, shift, rates]);
+  }, [D, shift.nowH, shift.isToday, Math.floor(shift.elapsedHrs * 60), rates.output, rates.currentAvgRate, management, cumulative]);
+
+  if (management) return (
+    <section id="sec-hourly">
+      <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+        <h2 className="font-bold text-slate-900">Production vs target</h2>
+        <div className="flex rounded-lg bg-slate-100 p-1">
+          {["Hourly", "Cumulative"].map((label,i) => (
+            <button type="button" key={label} aria-pressed={Boolean(i) === cumulative} onClick={() => setCumulative(Boolean(i))}
+              className={"rounded-md px-3 py-1 text-xs font-bold " + (Boolean(i) === cumulative ? "bg-white text-teal-800 shadow-sm" : "text-slate-500")}>{label}</button>
+          ))}
+        </div>
+      </div>
+      {D.hourly?.length ? <ReactECharts ref={chartRef} option={option} style={{height: 216}} notMerge /> :
+        <p className="py-20 text-center text-sm text-slate-500">No hourly production data</p>}
+    </section>
+  );
 
   return (
     <Panel id="sec-hourly" className="h-full" title="Hourly Target vs Achieve" right={

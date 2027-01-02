@@ -19,6 +19,7 @@ export default function QualityPanel({ D, defectTypes }) {
     [D.machines],
   );
 
+  const missingStations = T.defect > 0 && !stations.some(m => m.defect > 0);
   const pareto = useMemo(() => {
     const top = stations.filter((s) => s.defect > 0);
     const totalDef = top.reduce((a, s) => a + s.defect, 0) || 1;
@@ -87,12 +88,12 @@ export default function QualityPanel({ D, defectTypes }) {
     <Panel
       id="sec-quality"
       title="Quality"
-      right={<RagPill rag={T.checked > 0 ? ragForDhu(T.dhu_pct) : "grey"}>DHU {Number(T.dhu_pct || 0).toFixed(2)}% · RFT {Number(T.rft_pct || 0).toFixed(1)}%</RagPill>}
+      right={<RagPill rag={T.checked > 0 ? ragForDhu(T.dhu_pct) : "grey"}>{T.checked ? `DHU ${Number(T.dhu_pct || 0).toFixed(2)}% · RFT ${Number(T.rft_pct || 0).toFixed(1)}%` : "No checks"}</RagPill>}
     >
-      <div className="grid gap-3 lg:grid-cols-3">
+      <div className={missingStations ? "grid gap-3 lg:grid-cols-2" : "grid gap-3 lg:grid-cols-3"}>
         <div>
           <div className="text-center text-[10px] font-bold uppercase tracking-wide text-slate-400">DHU vs {DASH.DHU_LIMIT}% target</div>
-          <ReactECharts option={gauge} style={{ height: 130 }} notMerge />
+          {T.checked ? <ReactECharts option={gauge} style={{ height: 130 }} notMerge /> : <p className="p-6 text-center text-sm">No QC checks</p>}
           <div className="grid grid-cols-3 gap-1 text-center text-[10.5px]">
             <div className="rounded-md bg-slate-50 py-1"><b>{fmt(T.checked)}</b> <span className="text-slate-400">check</span></div>
             <div className="rounded-md bg-emerald-50 py-1 text-emerald-700"><b>{fmt(T.passed)}</b> <span className="opacity-70">pass</span></div>
@@ -110,10 +111,10 @@ export default function QualityPanel({ D, defectTypes }) {
           {stations.some((s) => s.defect > 0) ? (
             <ReactECharts option={pareto} style={{ height: 250 }} notMerge />
           ) : (
-            <div className="flex h-[240px] items-center justify-center text-[12px] text-slate-400">No defects recorded.</div>
+            <div className="flex h-[240px] items-center justify-center text-[12px] text-slate-400">{T.defect > 0 ? "No station breakdown available for these defects." : "No defects recorded."}</div>
           )}
         </div>
-        <div className="max-h-[280px] overflow-auto rounded-lg ring-1 ring-slate-100">
+        {missingStations ? null : <div className="max-h-[280px] overflow-auto rounded-lg ring-1 ring-slate-100">
           <table className="min-w-full text-[11.5px] tabular-nums">
             <thead className="sticky top-0 bg-slate-50 text-[10px] uppercase tracking-wide text-slate-500">
               <tr><th className="px-2 py-1.5 text-left">Station</th><th className="px-2 py-1.5 text-right">Scan</th><th className="px-2 py-1.5 text-right">Def</th><th className="px-2 py-1.5 text-right">Rej</th><th className="px-2 py-1.5 text-left">DHU%</th></tr>
@@ -139,7 +140,7 @@ export default function QualityPanel({ D, defectTypes }) {
               })}
             </tbody>
           </table>
-        </div>
+        </div>}
       </div>
     </Panel>
   );
