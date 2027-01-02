@@ -154,8 +154,10 @@ function copyOf(source, unit) {
     parts: source.parts.map((p) => ({
       part_id: p.part_id,
       part_name: p.part_name,
-      // new rows: no id, so Save inserts them under the new bulletin
-      operations: p.operations.map(({ id, ...o }) => ({ ...o, _key: newKey() })),
+      // Keep the required machine type (mc_id), never a physical device.
+      operations: p.operations.map(({
+        id, machine_id, machine_no, machine_actual_type, iot_device_id, device_id, type_match, transfer, ...o
+      }) => ({ ...o, _key: newKey() })),
     })),
   };
 }

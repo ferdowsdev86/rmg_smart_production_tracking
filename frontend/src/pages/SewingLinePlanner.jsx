@@ -73,24 +73,6 @@ function layoutKey(result) {
   };
 }
 
-// the "machines matched" figures of the positions as they stand now
-function summarise(ops) {
-  const s = { positions: ops.length, assigned: 0, borrowed: 0, no_machine_needed: 0, unassigned: 0 };
-  const short = {};
-  ops.forEach((o) => {
-    if (NO_MACHINE.test(o.machine_type || "")) s.no_machine_needed += 1;
-    else if (o.machine_no) {
-      s.assigned += 1;
-      if (o.transfer) s.borrowed += 1;
-    } else {
-      s.unassigned += 1;
-      const name = (o.machine_type || "").trim() || "?";
-      short[name] = (short[name] || 0) + 1;
-    }
-  });
-  return { ...s, short: Object.keys(short).sort().map((t) => ({ machine_type: t, count: short[t] })) };
-}
-
 // The width of an element as it is now. The Line Layout picks its shape from
 // the room it really has (the sidebar takes part of a tablet's screen), not
 // from the screen width.
@@ -120,7 +102,7 @@ export default function SewingLinePlanner() {
   });
   const [result, setResult] = useState(null);
   const [isSaved, setIsSaved] = useState(false); // the layout on screen is one that is saved
-  const [dirty, setDirty] = useState(false); // device changes not saved yet
+  const [draftOps, setDraftOps] = useState(null); // sent only on first Save layout
   const [iotSlot, setIotSlot] = useState(null); // station whose IoT device is being assigned
   // two serpentine columns when both fit, one list on a tablet, and on a
   // phone-sized card each station on two lines
@@ -142,9 +124,10 @@ export default function SewingLinePlanner() {
   // choose a style: its bulletin's manpower, efficiency and hours fill the form
   function selectStyle(id) {
     setStyleId(id);
+    setIotSlot(null);
     setResult(null);
     setIsSaved(false);
-    setDirty(false);
+    setDraftOps(null);
     const s = styles.find((x) => String(x.obm_id) === String(id));
     if (s)
       setForm((f) => ({
@@ -161,7 +144,7 @@ export default function SewingLinePlanner() {
     setResult(d.result);
     setIsSaved(true);
     setSavedStyle(String(id));
-    setDirty(false);
+    setDraftOps(null);
     const inp = d.result.inputs || {};
     setForm((f) => ({
       ...f,
@@ -238,8 +221,7 @@ export default function SewingLinePlanner() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [linkedStyle, styles.length]);
 
-  // Generate layout arranges the stations and gives each one a machine of
-  // its type (the devices can then be changed station by station)
+  // A new bulletin has no devices until the first save.
   const genMutation = useMutation({
     mutationFn: () =>
       api
@@ -251,14 +233,15 @@ export default function SewingLinePlanner() {
           working_hours: form.working_hours ? Number(form.working_hours) : undefined,
           shape: form.shape,
           arrange: form.arrange,
-          assign: true,
+          assign: false,
         })
         .then((r) => r.data),
     onSuccess: (data) => {
+      if (String(layoutKey(data).obm_id) !== lookup.current) return;
       setResult(data);
       setIsSaved(false);
-      setDirty(false);
-      toast.success(data.assign_summary ? `Layout generated · ${assignedText(data.assign_summary)}` : "Layout generated");
+      setDraftOps(null);
+      toast.success("Layout generated");
     },
     onError: (err) => toast.error(err?.response?.data?.detail || "Generate failed"),
   });
@@ -278,13 +261,23 @@ export default function SewingLinePlanner() {
     scope: { id: "lp-save-layout" },
     mutationFn: () =>
       api
-        .post("/line-planner/erp/save-layout/", { result, expect_new: !isSaved, keep_devices: isSaved })
+        .post("/line-planner/erp/save-layout/", {
+          result: draftOps ? {
+            ...result,
+            operators: draftOps,
+            transfers: draftOps
+              .filter((o) => o.transfer)
+              .map((o) => ({ station_no: o.station_no, slot_no: o.slot_no, ...o.transfer })),
+          } : result,
+          expect_new: !isSaved, keep_devices: isSaved,
+        })
         .then((r) => r.data),
     onSuccess: (d) => {
-      if (d.result) setResult(d.result);
+      if (String(layoutKey(d.result).obm_id) !== lookup.current) return;
+      setResult(d.result);
       setIsSaved(true);
       setSavedStyle(String(styleId));
-      setDirty(false);
+      setDraftOps(null);
       const devices = d.devices != null ? ` · ${d.devices} IoT device${d.devices === 1 ? "" : "s"}` : "";
       toast.success(`Layout saved · ${d.layout_date}${devices}`);
     },
@@ -297,8 +290,7 @@ export default function SewingLinePlanner() {
   // one station's IoT device of a saved layout: only that station is sent,
   // and the server changes it on the layout as it is stored now — so two
   // screens scanning different stations keep both devices. The answer is the
-  // stored layout, shown once no other scan of this screen is on its way.
-  const deviceSaves = useRef(0);
+  // stored layout. Keep showing the confirmed values until it arrives.
   const deviceMutation = useMutation({
     scope: { id: "lp-save-layout" },
     mutationFn: (v) =>
@@ -306,22 +298,14 @@ export default function SewingLinePlanner() {
         .post("/line-planner/erp/station-device/", { ...v.key, slot_no: v.slot_no, station_no: v.station_no, device: v.device })
         .then((r) => r.data),
     onSuccess: (d, v) => {
-      deviceSaves.current -= 1;
-      if (d.result && deviceSaves.current === 0 && String(layoutKey(d.result).obm_id) === String(styleId)) setResult(d.result);
+      if (String(v.key.obm_id) !== lookup.current) return;
+      if (d.result) setResult(d.result);
       toast.success(`${v.note} · saved`);
     },
     onError: (err, v) => {
-      deviceSaves.current -= 1;
+      if (String(v.key.obm_id) !== lookup.current) return;
       const status = err?.response?.status;
       if (status === 404 || status === 409) return showStored("This layout was changed on another screen — showing the saved one");
-      // the station goes back to what it had: nothing was saved
-      setResult((cur) => {
-        const ops = cur?.operators ?? cur?.stations ?? [];
-        const at = ops.find((o) => o.slot_no === v.slot_no);
-        if (!at || String(at.machine_no || "") !== String(v.device?.machine_no || "")) return cur;
-        const back = ops.map((o) => (o.slot_no === v.slot_no ? v.before : o));
-        return { ...cur, operators: back, assign_summary: summarise(back) };
-      });
       toast.error(`${err?.response?.data?.detail || "Save failed"} — station ${v.label} was not changed`);
     },
   });
@@ -330,58 +314,50 @@ export default function SewingLinePlanner() {
   // layout that is already saved the change is saved at once; a new layout
   // keeps it until Save layout.
   function assignDevice(slotNo, machine) {
-    const ops = result?.operators ?? result?.stations ?? [];
+    const ops = draftOps ?? result?.operators ?? result?.stations ?? [];
     const slot = ops.find((o) => o.slot_no === slotNo);
     setIotSlot(null);
-    if (!slot) return;
+    if (!slot || String(layoutKey(result).obm_id) !== lookup.current) return;
     if (machine ? String(slot.machine_no || "") === machine.machine_no : !slot.machine_no) return;
     const label = slot.layout_id ?? slot.slot_no;
     const also = machine
       ? ops.filter((o) => o.slot_no !== slotNo && String(o.machine_no || "") === machine.machine_no).map((o) => o.layout_id ?? o.slot_no)
       : [];
     const nextOps = withDevice(ops, slotNo, machine);
-    const next = {
-      ...result,
-      operators: nextOps,
-      transfers: nextOps
-        .filter((o) => o.transfer)
-        .map((o) => ({ station_no: o.station_no, slot_no: o.slot_no, ...o.transfer })),
-      assign_summary: summarise(nextOps),
-    };
-    setResult(next);
+    if (machine && !machine.type_match && !NO_MACHINE.test(slot.machine_type || ""))
+      toast(`Selected device is ${machine.machine_type || "of an unknown type"} — station ${label} asks for ${slot.machine_type}`, { icon: "⚠️" });
+    if (!isSaved) {
+      setDraftOps(nextOps.some((o) => o.machine_no) ? nextOps : null);
+      toast(`Station ${label}: ${machine ? "press Save layout to confirm the device" : "selection cleared"}`);
+      return;
+    }
     const note = machine
       ? `Station ${label} → device ${machine.machine_no}${also.length ? ` (also kept on station ${also.join(", ")})` : ""}`
       : `Station ${label}: device ${slot.machine_no} removed`;
-    if (machine && !machine.type_match && !NO_MACHINE.test(slot.machine_type || ""))
-      toast(`${machine.machine_no} is ${machine.machine_type || "of an unknown type"} — station ${label} asks for ${slot.machine_type}`, { icon: "⚠️" });
-    if (isSaved) {
-      const now = nextOps.find((o) => o.slot_no === slotNo);
-      deviceSaves.current += 1;
-      deviceMutation.mutate({
-        key: layoutKey(result),
-        slot_no: slotNo,
-        station_no: slot.station_no,
-        label,
-        note,
-        before: slot,
-        device: machine
-          ? {
-              machine_no: now.machine_no,
-              machine_id: now.machine_id,
-              machine_actual_type: now.machine_actual_type,
-              type_match: now.type_match,
-              transfer: now.transfer,
-            }
-          : null,
-      });
-    } else {
-      setDirty(true);
-      toast.success(`${note} — press Save layout to keep it`);
-    }
+    const now = nextOps.find((o) => o.slot_no === slotNo);
+    deviceMutation.mutate({
+      key: layoutKey(result),
+      slot_no: slotNo,
+      station_no: slot.station_no,
+      label,
+      note,
+      device: machine
+        ? {
+            machine_no: now.machine_no,
+            machine_id: now.machine_id,
+            machine_actual_type: now.machine_actual_type,
+            type_match: now.type_match,
+            transfer: now.transfer,
+          }
+        : null,
+    });
   }
 
   // one card per operator (= manpower). Fall back to stations for older responses.
-  const operators = result?.operators ?? result?.stations ?? [];
+  const operators = useMemo(() => {
+    const confirmed = result?.operators ?? result?.stations ?? [];
+    return draftOps ? confirmed.map((o, i) => draftOps[i]?.machine_no ? { ...o, pending: true } : o) : confirmed;
+  }, [result, draftOps]);
   const typeOrder = useMemo(
     () => [...new Set(operators.map((s) => s.machine_type))],
     [operators]
@@ -390,11 +366,11 @@ export default function SewingLinePlanner() {
   // the stations each device stands on now (a device can serve several)
   const usedBy = useMemo(() => {
     const m = {};
-    operators.forEach((o) => {
+    (draftOps ?? operators).forEach((o) => {
       if (o.machine_no) (m[String(o.machine_no)] ||= []).push(o.layout_id ?? o.slot_no);
     });
     return m;
-  }, [operators]);
+  }, [operators, draftOps]);
   const iotOp = iotSlot == null ? null : operators.find((o) => o.slot_no === iotSlot) || null;
   // stations that need a machine, and how many of them still have no device
   const machineStations = operators.filter((o) => !NO_MACHINE.test(o.machine_type || ""));
@@ -465,6 +441,7 @@ export default function SewingLinePlanner() {
   }, [result, machinesQ.data]);
 
   // a style whose layout is saved is shown from the saved data: nothing to generate
+  const saving = saveMutation.isPending || deviceMutation.isPending || genMutation.isPending;
   const hasSaved = !!styleId && savedStyle === String(styleId);
   const canGenerate = !!styleId && !hasSaved && notSaved === String(styleId) && (form.manpower || form.target_per_hour || style);
 
@@ -475,8 +452,8 @@ export default function SewingLinePlanner() {
           <ListTree className="h-6 w-6 text-primary" /> Sewing Line Layout Planner
         </h1>
         <p className="hidden text-sm text-slate-600 sm:block">
-          Pick a style (live OB from <code>mbm_ie</code>): its saved layout is shown, or generate one — every
-          station gets a machine of its type from <code>line_layout</code>. The style&apos;s operations are edited
+          Pick a style (live OB from <code>mbm_ie</code>): its saved layout is shown, or generate one.
+          Scan or select devices for this bulletin and save the layout. The style&apos;s operations are edited
           in the <Link to="/operation-bulletin" className="font-semibold text-teal-700 underline">Operation Bulletin</Link> menu.
         </p>
       </header>
@@ -488,6 +465,7 @@ export default function SewingLinePlanner() {
             <span className="text-xs font-semibold uppercase tracking-wide text-slate-500">Style (OB)</span>
             <select
               value={styleId}
+              disabled={saving}
               onChange={(e) => {
                 opened.current = linkedStyle; // a style picked by hand is not reopened from the link
                 openStyle(e.target.value);
@@ -527,14 +505,14 @@ export default function SewingLinePlanner() {
             ) : null}
             <button
               type="button"
-              disabled={!canGenerate || genMutation.isPending}
+              disabled={!canGenerate || saving}
               onClick={() => genMutation.mutate()}
               className={operators.length ? btnSecondary : btnPrimary}
-              title={hasSaved ? "A layout is already saved for this style — it is shown from the saved data" : "Arrange the stations and give each one a machine of its type"}
+              title={hasSaved ? "A layout is already saved for this style — it is shown from the saved data" : "Arrange stations without assigning devices"}
             >
               <Wand2 className="h-4 w-4" /> Generate layout
             </button>
-            <button type="button" disabled={!operators.length || saveMutation.isPending} onClick={() => saveMutation.mutate()} className={btnPrimary}>
+            <button type="button" disabled={!operators.length || saving} onClick={() => saveMutation.mutate()} className={btnPrimary}>
               <Save className="h-4 w-4" /> Save layout
             </button>
           </div>
@@ -619,8 +597,8 @@ export default function SewingLinePlanner() {
                     operatorBySlot={operatorBySlot}
                     operatorsLoading={operatorsQ.isFetching}
                     punchDate={punchDate}
-                    onIot={setIotSlot}
-                usedBy={usedBy}
+                    onIot={saving ? null : setIotSlot}
+                    usedBy={usedBy}
                   />
                 ))}
               </div>
@@ -633,7 +611,7 @@ export default function SewingLinePlanner() {
                 operatorBySlot={operatorBySlot}
                 operatorsLoading={operatorsQ.isFetching}
                 punchDate={punchDate}
-                onIot={setIotSlot}
+                onIot={saving ? null : setIotSlot}
                 usedBy={usedBy}
                 stack={stack}
               />
@@ -641,13 +619,13 @@ export default function SewingLinePlanner() {
           </div>
 
           {/* device changes of a layout that is not saved yet */}
-          {dirty ? (
+          {draftOps ? (
             <div className="sticky bottom-[4.5rem] z-20 flex md:bottom-2 flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-300 bg-amber-50 px-4 py-2 text-sm text-amber-900 shadow-lg">
               <span>
                 <b>Not saved yet.</b>
                 <span className="hidden sm:inline"> The dashboards use the saved layout — save it to keep the device changes.</span>
               </span>
-              <button type="button" disabled={saveMutation.isPending} onClick={() => saveMutation.mutate()} className={btnPrimary}>
+              <button type="button" disabled={saving} onClick={() => saveMutation.mutate()} className={btnPrimary}>
                 <Save className="h-4 w-4" /> Save layout
               </button>
             </div>
@@ -695,7 +673,7 @@ export default function SewingLinePlanner() {
       {iotOp ? (
         <IotAssignDialog
           key={iotOp.slot_no}
-          slot={iotOp}
+          slot={iotOp.pending ? { ...iotOp, machine_no: null } : iotOp}
           lineNo={result?.line?.line_no}
           floor={result?.line?.floor}
           usedBy={usedBy}
@@ -800,7 +778,7 @@ function StationRow({ op, color, operator, operatorsLoading, punchDate, zebra, o
 
       {/* IoT device of the station: scan it or pick it from the list */}
       <div className={stack ? "col-start-1 row-start-2" : ""}>
-        <IotCell op={op} isHelper={NO_MACHINE.test(op.machine_type || "")} onClick={() => onIot?.(op.slot_no)} tall={stack} usedBy={usedBy} />
+        <IotCell op={op} isHelper={NO_MACHINE.test(op.machine_type || "")} onClick={onIot ? () => onIot(op.slot_no) : undefined} tall={stack} usedBy={usedBy} />
       </div>
 
       {/* SMV(s) — beside each operation name when the station takes two lines */}
@@ -858,7 +836,7 @@ function IotCell({ op, isHelper, onClick, tall, usedBy }) {
       <div className="flex flex-col items-stretch gap-0.5">
         <button
           type="button"
-          onClick={onClick}
+          disabled={!onClick} onClick={onClick}
           aria-label={`Station ${label}: IoT device ${op.machine_no} — change`}
           title={`Device ${op.machine_no}${op.machine_actual_type ? ` · ${op.machine_actual_type}` : ""} — tap to scan or pick another`}
           className={`${base} ${off ? "border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100" : "border-teal-300 bg-teal-50 text-teal-900 hover:bg-teal-100"}`}
@@ -887,13 +865,13 @@ function IotCell({ op, isHelper, onClick, tall, usedBy }) {
   return (
     <button
       type="button"
-      onClick={onClick}
+      disabled={!onClick} onClick={onClick}
       aria-label={`Station ${label}: assign an IoT device`}
       title={isHelper ? "No machine needed here — tap to give it a device anyway" : "Scan the machine's QR label or pick the device from the list"}
       className={`${base} ${tone}`}
     >
       <ScanLine className="h-4 w-4 shrink-0" />
-      {isHelper ? "—" : "Scan"}
+      {op.pending ? "Pending" : isHelper ? "—" : "Scan"}
     </button>
   );
 }

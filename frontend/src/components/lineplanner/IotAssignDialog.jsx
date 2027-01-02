@@ -112,10 +112,10 @@ export default function IotAssignDialog({ slot, lineNo, floor, usedBy = {}, onAs
 
         <div className="space-y-3 overflow-y-auto p-4">
           {/* the device the station has now */}
-          {slot.machine_no ? (
+          {slot.machine_no || slot.pending ? (
             <div className="flex items-center justify-between gap-2 rounded-xl border border-teal-200 bg-teal-50 px-3 py-2">
               <div className="text-sm text-teal-900">
-                Now: <b className="tabular-nums">{slot.machine_no}</b>
+                {slot.pending ? "Pending save" : <>Now: <b className="tabular-nums">{slot.machine_no}</b></>}
                 {slot.machine_actual_type ? <span className="ml-1 text-xs text-teal-700">({slot.machine_actual_type})</span> : null}
               </div>
               <button type="button" onClick={() => onAssign(null)} className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-50">

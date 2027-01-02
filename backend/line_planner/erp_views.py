@@ -83,11 +83,10 @@ def erp_generate_view(request):
     """POST /api/line-planner/erp/generate/
 
     Body: {obm_id, line_no?, floor?, manpower?, target_per_hour?, efficiency?,
-    working_hours?, shape?, arrange?, assign?}. When every operation of the
+    working_hours?, shape?, arrange?}. When every operation of the
     bulletin has a Layout ID the line is arranged by it (each row at its own
     position); ``arrange="auto"``, or a bulletin without layout ids, balances
-    the operations instead. When assign=true, also assigns machines from
-    line_layout ("Generate and assign").
+    the operations instead. New layouts always start without IoT devices.
     """
     d = request.data or {}
     obm_id = _i(d.get("obm_id"))
@@ -149,11 +148,7 @@ def erp_generate_view(request):
     # one card per operator (= manpower), so every operator can be assigned a machine
     operators = result.get("operators") or erp_data.operator_slots(result["stations"])
     result["transfers"] = []
-    if d.get("assign"):
-        assigned = erp_data.assign_machines(line_no, operators, floor)
-        operators = assigned["stations"]
-        result["transfers"] = assigned["transfers"]
-        result["assign_summary"] = assigned["summary"]
+    # Ignore legacy assign=true too. A line inventory is shared across bulletins.
     result["operators"] = operators
     return Response(result)
 
